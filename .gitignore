@@ -1,0 +1,32 @@
+# Rust / Cargo build artifacts
+/target/
+/apps/desktop/src-tauri/target/
+/apps/desktop/src-tauri/gen/
+
+# Node / Frontend dependencies & build outputs
+node_modules/
+/apps/desktop/node_modules/
+/apps/desktop/dist/
+
+# Packaged installers & staging
+/dist/
+*.dmg
+*.app/
+
+# Local design prototypes & planning docs
+/prototypes/
+IMPLEMENTATION_PLAN.md
+
+# Environment & local state
+.env
+.env.*
+*.log
+*.jsonl
+*.tmp
+
+# macOS & Editors
+.DS_Store
+.AppleDouble
+.LSOverride
+.vscode/
+.idea/

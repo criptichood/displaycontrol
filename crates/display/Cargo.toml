@@ -1,0 +1,9 @@
+[package]
+name = "displaycontrol-display"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+displaycontrol-core.workspace = true
+thiserror.workspace = true
