@@ -303,7 +303,9 @@ export default function App() {
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <h2 className="modal-title">Turn Off {pendingDisable.display.name}?</h2>
             <p className="modal-desc">
-              Your other active display stays on. DisplayControl automatically restores your built-in screen if your external display is unplugged.
+              {pendingDisable.display.is_builtin
+                ? "Your external display stays on. Automatic fallback is armed: if the external display disconnects, DisplayControl restores the built-in immediately. On Intel Macs a hidden virtual display keeps WindowServer alive during the transition."
+                : "Your other active display stays on. DisplayControl automatically restores your built-in screen if your external display is unplugged."}
             </p>
             <div className="modal-actions">
               <button className="btn btn-hud" onClick={() => setPendingDisable(null)}>

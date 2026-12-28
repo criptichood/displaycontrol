@@ -2,7 +2,7 @@ use clap::{Parser, Subcommand};
 use displaycontrol_core::{
     default_data_dir, default_profiles, match_display, EventCategory, EventEntry, EventLog,
 };
-use displaycontrol_display::default_backend;
+use displaycontrol_display::{default_backend, DisplayError};
 
 #[derive(Parser)]
 #[command(
@@ -47,6 +47,18 @@ enum Commands {
         #[command(subcommand)]
         action: ProfileAction,
     },
+    /// Internal fresh snapshot helper for the desktop watcher
+    #[command(name = "__snapshot", hide = true)]
+    Snapshot {
+        #[arg(long)]
+        anchor_id: Option<u32>,
+    },
+    /// Internal fresh built-in display rescue helper for the desktop watcher
+    #[command(name = "__rescue", hide = true)]
+    Rescue {
+        #[arg(long)]
+        builtin_id: Option<u32>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -61,6 +73,30 @@ fn main() {
     let log = EventLog::new(default_data_dir().join("events.jsonl"), 200);
 
     let result = match cli.command {
+        Commands::Rescue { builtin_id } => {
+            let outcome = displaycontrol_display::rescue_builtin(builtin_id);
+            println!("{}", serde_json::to_string(&outcome).unwrap_or_default());
+            if outcome.ok {
+                Ok(())
+            } else {
+                Err(DisplayError::Backend(
+                    outcome
+                        .error
+                        .unwrap_or_else(|| "built-in rescue failed".to_string()),
+                ))
+            }
+        }
+        Commands::Snapshot { anchor_id } => {
+            if let Some(id) = anchor_id {
+                displaycontrol_display::hint_anchor_display_id(id);
+            }
+            displaycontrol_display::snapshot_payload().map(|snapshot| {
+                println!(
+                    "{}",
+                    serde_json::to_string(&snapshot).unwrap_or_default()
+                );
+            })
+        }
         Commands::List { json } => backend.topology().map(|topo| {
             if json {
                 println!(

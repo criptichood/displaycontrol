@@ -112,6 +112,8 @@ name = "displaycontrol-display"
 version = "0.1.0"
 dependencies = [
  "displaycontrol-core",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 

@@ -162,6 +162,17 @@ export function DisplaysView({
           </div>
         </div>
 
+        {builtin && !builtin.is_active && external?.is_active && (
+          <div className="card" style={{ borderColor: "rgba(255,145,0,0.45)" }}>
+            <p className="card-sub" style={{ margin: 0 }}>
+              Built-in display is OFF. <strong>Automatic fallback is armed</strong>: if{" "}
+              {external.name} disconnects, DisplayControl restores the built-in display immediately.
+              On Intel Macs a hidden virtual display keeps WindowServer alive during the
+              transition.
+            </p>
+          </div>
+        )}
+
         <div className="section-header">
           <h2 className="card-title-caps">Connected Displays</h2>
         </div>
@@ -251,9 +262,11 @@ export function DisplaysView({
             <span>
               {selected.is_active && activeDisplays.length <= 1
                 ? "Last active screen locked ON by Never-Blind Guard. At least one display must stay active."
-                : confirmEnabled
-                  ? "Safe to disconnect: DisplayControl asks for confirmation before turning off a display and enforces the Never-Blind guard."
-                  : "Safe to disconnect: DisplayControl enforces the Never-Blind guard and restores your built-in display on external unplug."}
+                : selected.is_builtin && selected.is_active && external?.is_active
+                  ? "Turning the built-in display off arms automatic fallback: if the external display disconnects, the built-in is restored immediately. On Intel Macs a hidden virtual display stays alive so WindowServer never loses every screen."
+                  : confirmEnabled
+                    ? "Safe to disconnect: DisplayControl asks for confirmation before turning off a display and enforces the Never-Blind guard."
+                    : "Safe to disconnect: DisplayControl enforces the Never-Blind guard and restores your built-in display on external unplug."}
             </span>
           </div>
           <div className="inspector-actions">

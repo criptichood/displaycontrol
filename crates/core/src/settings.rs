@@ -44,7 +44,14 @@ pub struct AppState {
 
 /// Returns `~/Library/Application Support/DisplayControl` on macOS (or temp/XDG fallback).
 pub fn default_data_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME") {
+    let home = std::env::var_os("HOME").or_else(|| {
+        if cfg!(windows) {
+            std::env::var_os("USERPROFILE")
+        } else {
+            None
+        }
+    });
+    if let Some(home) = home {
         let base = PathBuf::from(home);
         #[cfg(target_os = "macos")]
         {

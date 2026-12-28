@@ -2,7 +2,7 @@ use displaycontrol_core::{
     default_data_dir, default_profiles, read_json_or_default, write_json_atomic, AppState,
     DisplayProfile, DisplayTopology, EventCategory, EventEntry, EventLog, Settings,
 };
-use displaycontrol_display::{default_backend, DisplayBackend};
+use displaycontrol_display::{default_backend, ConfigScope, DisplayBackend};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -94,7 +94,14 @@ mod launch_agent {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        fs::write(&path, plist).map_err(|e| e.to_string())?;
+        // Avoid rewriting an identical LaunchAgent on every login; touching it
+        // triggers macOS's "can run in the background" notification.
+        let unchanged = fs::read_to_string(&path)
+            .map(|existing| existing == plist)
+            .unwrap_or(false);
+        if !unchanged {
+            fs::write(&path, plist).map_err(|e| e.to_string())?;
+        }
         Ok(())
     }
 }
@@ -113,6 +120,18 @@ struct AppRuntime {
     event_log: EventLog,
     #[cfg(target_os = "macos")]
     watcher: Mutex<Option<displaycontrol_display::macos::DisplayWatcherHandle>>,
+}
+
+fn read_topology(state: &AppRuntime) -> Result<DisplayTopology, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = state;
+        Ok(displaycontrol_display::fresh_snapshot().topology)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        state.backend.topology().map_err(|e| e.to_string())
+    }
 }
 
 impl AppRuntime {
@@ -226,7 +245,7 @@ impl AppRuntime {
             .restore_on_quit;
         if restore {
             let _ = self.backend.restore_all();
-            if let Ok(topo) = self.backend.topology() {
+            if let Ok(topo) = read_topology(self) {
                 self.persist_topology_state(&topo, None);
             }
         }
@@ -238,7 +257,7 @@ impl AppRuntime {
 
 #[tauri::command]
 async fn get_topology(state: State<'_, AppRuntime>) -> Result<DisplayTopology, String> {
-    let topo = state.backend.topology().map_err(|e| e.to_string())?;
+    let topo = read_topology(&state)?;
     Ok(state.merge_and_persist_topology(&topo, None))
 }
 
@@ -249,9 +268,14 @@ async fn set_display_enabled(
     enabled: bool,
     source: Option<String>,
 ) -> Result<DisplayTopology, String> {
+    let scope = if enabled {
+        ConfigScope::Session
+    } else {
+        ConfigScope::AppOnly
+    };
     state
         .backend
-        .set_display_enabled(cg_id, enabled)
+        .set_display_enabled_scoped(cg_id, enabled, scope)
         .map_err(|e| e.to_string())?;
     let src = source.unwrap_or_else(|| "GUI".to_string());
     let _ = state.event_log.append(&EventEntry::now(
@@ -264,7 +288,7 @@ async fn set_display_enabled(
         ),
         if enabled { "ACTIVE" } else { "OFF" },
     ));
-    let topo = state.backend.topology().map_err(|e| e.to_string())?;
+    let topo = read_topology(&state)?;
     state.persist_topology_state(&topo, None);
     Ok(topo)
 }
@@ -279,7 +303,7 @@ async fn set_display_brightness(
         .backend
         .set_brightness(cg_id, brightness)
         .map_err(|e| e.to_string())?;
-    let topo = state.backend.topology().map_err(|e| e.to_string())?;
+    let topo = read_topology(&state)?;
     state.persist_topology_state(&topo, None);
     Ok(topo)
 }
@@ -295,7 +319,7 @@ async fn set_display_tone(
         .backend
         .set_tone(cg_id, warmth_k, contrast)
         .map_err(|e| e.to_string())?;
-    let topo = state.backend.topology().map_err(|e| e.to_string())?;
+    let topo = read_topology(&state)?;
     state.persist_topology_state(&topo, None);
     Ok(topo)
 }
@@ -315,7 +339,7 @@ async fn set_primary_display(
         format!("Promoted display #{} to primary", cg_id),
         "PRIMARY",
     ));
-    let topo = state.backend.topology().map_err(|e| e.to_string())?;
+    let topo = read_topology(&state)?;
     state.persist_topology_state(&topo, None);
     Ok(topo)
 }
@@ -329,7 +353,7 @@ async fn apply_profile(
         .into_iter()
         .find(|p| p.id == profile_id)
         .ok_or_else(|| format!("profile not found: {profile_id}"))?;
-    let current = state.backend.topology().map_err(|e| e.to_string())?;
+    let current = read_topology(&state)?;
     let builtin_id = current.builtin().map(|d| d.cg_id);
     let ext_id = current.external().map(|d| d.cg_id);
 
@@ -403,7 +427,7 @@ async fn apply_profile(
         format!("Applied profile {}", profile.name),
         "APPLIED",
     ));
-    let topo = state.backend.topology().map_err(|e| e.to_string())?;
+    let topo = read_topology(&state)?;
     state.persist_topology_state(&topo, Some(profile.id));
     Ok(topo)
 }
@@ -421,7 +445,7 @@ async fn restore_all_displays(
         "Restored all connected displays and reset gamma overrides",
         "RESTORED",
     ));
-    let topo = state.backend.topology().map_err(|e| e.to_string())?;
+    let topo = read_topology(&state)?;
     state.persist_topology_state(&topo, None);
     Ok(topo)
 }
@@ -616,7 +640,7 @@ pub fn run() {
                     "restore_all" => {
                         if let Some(state) = app.try_state::<AppRuntime>() {
                             if state.backend.restore_all().is_ok() {
-                                if let Ok(topo) = state.backend.topology() {
+                                if let Ok(topo) = read_topology(&state) {
                                     state.persist_topology_state(&topo, None);
                                 }
                                 let _ = state.event_log.append(&EventEntry::now(
@@ -649,6 +673,9 @@ pub fn run() {
                             .app_state
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
+                        for display in &st.known_displays {
+                            displaycontrol_display::macos::remember_display_id(display.cg_id);
+                        }
                         st.last_builtin_cg_id.or_else(|| {
                             st.known_displays
                                 .iter()

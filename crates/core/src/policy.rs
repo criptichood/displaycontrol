@@ -307,6 +307,22 @@ mod tests {
     }
 
     #[test]
+    fn identifies_phantom_display_slots() {
+        let mut topo = sample_topology(true, true, true);
+        assert!(!topo.displays[0].is_phantom());
+        assert!(!topo.displays[1].is_phantom());
+        let mut phantom = topo.displays[1].clone();
+        phantom.persistent_uuid = "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF".to_string();
+        phantom.native_width = 1;
+        phantom.native_height = 1;
+        phantom.is_connected = false;
+        phantom.is_active = false;
+        assert!(phantom.is_phantom());
+        topo.displays.push(phantom);
+        assert_eq!(topo.active_count(), 2);
+    }
+
+    #[test]
     fn matches_by_alias_uuid_id_and_name() {
         let topo = sample_topology(true, true, true);
         assert_eq!(match_display(&topo, "builtin").unwrap().cg_id, 1);
