@@ -43,7 +43,7 @@ export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [events, setEvents] = useState<EventEntry[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [pendingRevert, setPendingRevert] = useState<{ cgId: number; name: string; remaining: number } | null>(null);
+  const [pendingDisable, setPendingDisable] = useState<{ display: DisplayInfo; source: string } | null>(null);
 
   function showToast(msg: string) {
     setToastMsg(msg);
@@ -91,20 +91,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!pendingRevert) return;
-    const id = window.setInterval(() => {
-      setPendingRevert((cur) => {
-        if (!cur) return null;
-        if (cur.remaining <= 1) {
-          void setDisplayEnabled(cur.cgId, true, "Auto-Revert").then(setTopology).catch(() => {});
-          showToast(`Auto-reverted ${cur.name} back ON.`);
-          return null;
-        }
-        return { ...cur, remaining: cur.remaining - 1 };
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [pendingRevert?.cgId]);
+    if (!pendingDisable) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPendingDisable(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingDisable]);
 
   const activeDisplays = useMemo(
     () => topology.displays.filter((d) => d.is_connected && d.is_active),
@@ -115,19 +108,31 @@ export default function App() {
     [activeDisplays],
   );
 
-  async function handleToggle(disp: DisplayInfo, nextEnabled: boolean, source = "GUI") {
+  async function executeToggle(disp: DisplayInfo, nextEnabled: boolean, source = "GUI") {
+    // Optimistically reflect the toggle immediately so the UI responds without a spinner lag.
+    setTopology((cur) => ({
+      ...cur,
+      displays: cur.displays.map((d) =>
+        d.cg_id === disp.cg_id ? { ...d, is_active: nextEnabled } : d,
+      ),
+    }));
     try {
       const updated = await setDisplayEnabled(disp.cg_id, nextEnabled, source);
       setTopology(updated);
       setEvents((await getEvents()).slice().reverse());
-      if (!nextEnabled && settings?.confirm_enabled) {
-        setPendingRevert({ cgId: disp.cg_id, name: disp.name, remaining: settings.confirm_seconds });
-      } else {
-        showToast(`${disp.name} turned ${nextEnabled ? "ON" : "OFF"}.`);
-      }
+      showToast(`${disp.name} turned ${nextEnabled ? "ON" : "OFF"}.`);
     } catch (err) {
+      void getTopology().then(setTopology).catch(() => {});
       showToast(err instanceof Error ? err.message : String(err));
     }
+  }
+
+  function handleToggle(disp: DisplayInfo, nextEnabled: boolean, source = "GUI") {
+    if (!nextEnabled && settings?.confirm_enabled) {
+      setPendingDisable({ display: disp, source });
+      return;
+    }
+    void executeToggle(disp, nextEnabled, source);
   }
 
   async function handleSetPrimary(disp: DisplayInfo) {
@@ -151,7 +156,7 @@ export default function App() {
 
   async function handleRestoreAll(source = "Top Bar") {
     try {
-      setPendingRevert(null);
+      setPendingDisable(null);
       setTopology(await restoreAllDisplays(source));
       setEvents((await getEvents()).slice().reverse());
       showToast("All connected displays restored.");
@@ -200,7 +205,8 @@ export default function App() {
                 topology={topology}
                 arrangeMode={arrangeMode}
                 selectedId={selectedId}
-                confirmSeconds={settings?.confirm_seconds ?? 15}
+                pendingDisableId={pendingDisable?.display.cg_id ?? null}
+                confirmEnabled={settings?.confirm_enabled ?? true}
                 onArrangeMode={setArrangeMode}
                 onSelect={setSelectedId}
                 onToggle={(d, next, src) => void handleToggle(d, next, src)}
@@ -257,26 +263,26 @@ export default function App() {
         )}
       </div>
 
-      {pendingRevert && (
-        <div className="modal-backdrop">
-          <div className="modal-card">
-            <h2 className="modal-title">Keep {pendingRevert.name} Off?</h2>
+      {pendingDisable && (
+        <div className="modal-backdrop" onClick={() => setPendingDisable(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h2 className="modal-title">Turn Off {pendingDisable.display.name}?</h2>
             <p className="modal-desc">
-              Auto-reverting in <strong className="mono">{pendingRevert.remaining}s</strong> unless you confirm.
+              Your other active display stays on. DisplayControl automatically restores your built-in screen if your external display is unplugged.
             </p>
             <div className="modal-actions">
+              <button className="btn btn-hud" onClick={() => setPendingDisable(null)}>
+                Cancel
+              </button>
               <button
-                className="btn btn-hud"
+                className="btn btn-hud-danger"
                 onClick={() => {
-                  const d = topology.displays.find((x) => x.cg_id === pendingRevert.cgId);
-                  setPendingRevert(null);
-                  if (d) void handleToggle(d, true, "Revert");
+                  const { display, source } = pendingDisable;
+                  setPendingDisable(null);
+                  void executeToggle(display, false, source);
                 }}
               >
-                Revert Now
-              </button>
-              <button className="btn btn-cyber-primary" onClick={() => setPendingRevert(null)}>
-                Keep Off
+                Turn Off Display
               </button>
             </div>
           </div>

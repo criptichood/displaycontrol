@@ -1,3 +1,4 @@
+use crate::model::DisplayInfo;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -34,11 +35,13 @@ impl Default for Settings {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AppState {
     pub last_builtin_uuid: Option<String>,
     pub disabled_display_uuids: Vec<String>,
     pub active_profile_id: Option<String>,
+    #[serde(default)]
+    pub known_displays: Vec<DisplayInfo>,
 }
 
 /// Returns `~/Library/Application Support/DisplayControl` on macOS (or temp/XDG fallback).

@@ -45,8 +45,8 @@ export function SafetyView({
         <div className="control-stack">
           <label className="toggle-row">
             <div>
-              <span className="row-title">Auto-Revert Confirmation Dialog</span>
-              <span className="row-desc">Ask for confirmation after turning a display off.</span>
+              <span className="row-title">Confirm Before Turning Off Display</span>
+              <span className="row-desc">Ask for confirmation before disabling a display at the OS level.</span>
             </div>
             <input
               type="checkbox"
@@ -55,20 +55,6 @@ export function SafetyView({
               onChange={(e) => onUpdateSettings({ confirm_enabled: e.target.checked })}
             />
           </label>
-          <div className="slider-row">
-            <div className="slider-label-row">
-              <span>Confirmation Countdown</span>
-              <span className="mono cyan-text">{settings.confirm_seconds} s</span>
-            </div>
-            <input
-              type="range"
-              min={5}
-              max={30}
-              step={5}
-              value={settings.confirm_seconds}
-              onChange={(e) => onUpdateSettings({ confirm_seconds: Number(e.target.value) })}
-            />
-          </div>
         </div>
       </div>
     </div>

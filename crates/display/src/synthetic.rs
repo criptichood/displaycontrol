@@ -1,7 +1,7 @@
 use crate::{DisplayBackend, DisplayError};
 use displaycontrol_core::{
-    evaluate_fallback, validate_set_enabled, ArrangeMode, DisplayBounds, DisplayInfo, DisplayMode,
-    DisplayTopology, FallbackAction, PolicyError, Settings,
+    evaluate_fallback, evaluate_fallback_edge, validate_set_enabled, ArrangeMode, DisplayBounds,
+    DisplayInfo, DisplayMode, DisplayTopology, FallbackAction, PolicyError, Settings,
 };
 use std::sync::Mutex;
 
@@ -120,7 +120,7 @@ impl SyntheticDisplayBackend {
             ext.is_connected = true;
             ext.is_active = true;
         }
-        let action = evaluate_fallback(&topo, settings, false);
+        let action = evaluate_fallback_edge(&topo, settings, false, true);
         if let FallbackAction::ApplyOpenLidClamshell {
             builtin_cg_id,
             external_cg_id,

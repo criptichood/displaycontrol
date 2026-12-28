@@ -48,12 +48,16 @@ impl AppRuntime {
         }
     }
 
-    fn persist_topology_state(&self, topo: &DisplayTopology, active_profile_id: Option<String>) {
+    fn merge_and_persist_topology(
+        &self,
+        live_topo: &DisplayTopology,
+        active_profile_id: Option<String>,
+    ) -> DisplayTopology {
         let mut st = self.app_state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(builtin) = topo.builtin() {
+        if let Some(builtin) = live_topo.builtin() {
             st.last_builtin_uuid = Some(builtin.persistent_uuid.clone());
         }
-        st.disabled_display_uuids = topo
+        st.disabled_display_uuids = live_topo
             .displays
             .iter()
             .filter(|d| d.is_connected && !d.is_active)
@@ -62,7 +66,56 @@ impl AppRuntime {
         if let Some(pid) = active_profile_id {
             st.active_profile_id = Some(pid);
         }
+
+        // Purge any previously saved macOS virtual/placeholder displays ("unkn"/"virt")
+        // and prevent duplicate built-in entries.
+        st.known_displays.retain(|k| !k.is_virtual_placeholder());
+
+        // Remember every real connected monitor, deduplicating built-in by is_builtin
+        // and externals by persistent_uuid or fallback_key().
+        for live in live_topo
+            .displays
+            .iter()
+            .filter(|d| !d.is_virtual_placeholder())
+        {
+            let key = live.fallback_key();
+            if let Some(existing) = st.known_displays.iter_mut().find(|k| {
+                (live.is_builtin && k.is_builtin)
+                    || (!live.is_builtin
+                        && !k.is_builtin
+                        && (k.persistent_uuid == live.persistent_uuid || k.fallback_key() == key))
+            }) {
+                *existing = live.clone();
+            } else {
+                st.known_displays.push(live.clone());
+            }
+        }
+
+        let mut merged = live_topo.clone();
+        merged.displays.retain(|d| !d.is_virtual_placeholder());
+        for known in &st.known_displays {
+            if known.is_builtin {
+                // Built-in panel is never shown as a duplicate "DISCONNECTED" card.
+                continue;
+            }
+            let key = known.fallback_key();
+            if !merged.displays.iter().any(|d| {
+                !d.is_builtin && (d.persistent_uuid == known.persistent_uuid || d.fallback_key() == key)
+            }) {
+                let mut offline = known.clone();
+                offline.is_connected = false;
+                offline.is_active = false;
+                offline.is_primary = false;
+                merged.displays.push(offline);
+            }
+        }
+
         let _ = write_json_atomic(&self.state_path, &*st);
+        merged
+    }
+
+    fn persist_topology_state(&self, topo: &DisplayTopology, active_profile_id: Option<String>) {
+        let _ = self.merge_and_persist_topology(topo, active_profile_id);
     }
 
     fn restore_if_configured(&self) {
@@ -83,8 +136,7 @@ impl AppRuntime {
 #[tauri::command]
 fn get_topology(state: State<'_, AppRuntime>) -> Result<DisplayTopology, String> {
     let topo = state.backend.topology().map_err(|e| e.to_string())?;
-    state.persist_topology_state(&topo, None);
-    Ok(topo)
+    Ok(state.merge_and_persist_topology(&topo, None))
 }
 
 #[tauri::command]
@@ -280,12 +332,13 @@ pub fn run() {
                 MenuItem::with_id(app, "quit", "Quit DisplayControl", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &restore_item, &quit_item])?;
 
-            let _tray = TrayIconBuilder::new()
+            let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("DisplayControl Pro v3.0")
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.unminimize();
                             let _ = win.show();
                             let _ = win.set_focus();
                         }
@@ -302,8 +355,11 @@ pub fn run() {
                         app.exit(0);
                     }
                     _ => {}
-                })
-                .build(app)?;
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _tray = tray_builder.build(app)?;
 
             #[cfg(target_os = "macos")]
             {
@@ -315,8 +371,7 @@ pub fn run() {
                 let handle = displaycontrol_display::macos::start_topology_watcher(
                     settings_arc,
                     Arc::new(move |topo, recovery_note| {
-                        if let Some(state) = app_handle.try_state::<AppRuntime>() {
-                            state.persist_topology_state(&topo, None);
+                        let merged = if let Some(state) = app_handle.try_state::<AppRuntime>() {
                             if let Some(note) = &recovery_note {
                                 let _ = state.event_log.append(&EventEntry::now(
                                     EventCategory::Safety,
@@ -325,14 +380,23 @@ pub fn run() {
                                     "RECOVERED",
                                 ));
                             }
-                        }
-                        let _ = app_handle.emit("display-topology-changed", &topo);
+                            state.merge_and_persist_topology(&topo, None)
+                        } else {
+                            topo
+                        };
+                        let _ = app_handle.emit("display-topology-changed", &merged);
                         if let Some(note) = recovery_note {
                             let _ = app_handle.emit("display-auto-recovered", note);
                         }
                     }),
                 );
                 if let Some(state) = app.try_state::<AppRuntime>() {
+                    let _ = state.event_log.append(&EventEntry::now(
+                        EventCategory::System,
+                        "Watcher",
+                        "Live topology watchdog armed (750 ms poll + display-sleep guard)",
+                        "ARMED",
+                    ));
                     *state.watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
                 }
             }
@@ -353,8 +417,16 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building DisplayControl");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::Exit = event {
+    app.run(|app_handle, event| match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => {
+            if let Some(win) = app_handle.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+        }
+        RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<AppRuntime>() {
                 state.restore_if_configured();
                 #[cfg(target_os = "macos")]
@@ -368,5 +440,6 @@ pub fn run() {
                 }
             }
         }
+        _ => {}
     });
 }

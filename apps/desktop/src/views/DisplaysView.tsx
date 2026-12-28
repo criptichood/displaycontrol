@@ -6,7 +6,8 @@ interface DisplaysViewProps {
   topology: DisplayTopology;
   arrangeMode: ArrangeMode;
   selectedId: number | null;
-  confirmSeconds: number;
+  pendingDisableId: number | null;
+  confirmEnabled: boolean;
   onArrangeMode: (mode: ArrangeMode) => void;
   onSelect: (cgId: number) => void;
   onToggle: (d: DisplayInfo, next: boolean, source?: string) => void;
@@ -19,7 +20,8 @@ export function DisplaysView({
   topology,
   arrangeMode,
   selectedId,
-  confirmSeconds,
+  pendingDisableId,
+  confirmEnabled,
   onArrangeMode,
   onSelect,
   onToggle,
@@ -165,11 +167,11 @@ export function DisplaysView({
         </div>
         <div className="display-cards-grid">
           {topology.displays.map((d) => {
-            const locked = d.is_active && activeDisplays.length <= 1;
+            const locked = d.is_connected && d.is_active && activeDisplays.length <= 1;
             return (
               <div
-                key={d.cg_id}
-                className={`card display-card ${selectedId === d.cg_id ? (d.is_builtin ? "selected-blue" : "selected-green") : ""} ${!d.is_active ? "off" : ""}`}
+                key={`${d.cg_id}-${d.persistent_uuid}`}
+                className={`card display-card ${selectedId === d.cg_id ? (d.is_builtin ? "selected-blue" : "selected-green") : ""} ${!d.is_active || !d.is_connected ? "off" : ""}`}
                 onClick={() => onSelect(d.cg_id)}
               >
                 <div className="dc-top">
@@ -180,18 +182,21 @@ export function DisplaysView({
                     <div>
                       <div className="dc-name">
                         {d.name}{" "}
-                        {d.is_primary && d.is_active && <span className="pill blue">PRIMARY</span>}
+                        {!d.is_connected && <span className="pill muted">DISCONNECTED</span>}
+                        {d.is_connected && d.is_primary && d.is_active && <span className="pill blue">PRIMARY</span>}
                         {locked && <span className="pill amber">LOCKED ON</span>}
                       </div>
-                      <div className="dc-sub">{d.connection} · CGID #{d.cg_id}</div>
+                      <div className="dc-sub">
+                        {d.is_connected ? `${d.connection} · CGID #${d.cg_id}` : "Unplugged · remembered"}
+                      </div>
                     </div>
                   </div>
                   <input
                     type="checkbox"
                     className={`switch ${!d.is_builtin ? "switch-green" : ""}`}
-                    checked={d.is_active}
-                    disabled={locked}
-                    title={locked ? "Last active screen is locked ON (Never-Blind Guard)" : `Toggle ${d.name}`}
+                    checked={d.is_connected && d.is_active && pendingDisableId !== d.cg_id}
+                    disabled={!d.is_connected || locked}
+                    title={!d.is_connected ? "Display is unplugged" : locked ? "Last active screen is locked ON (Never-Blind Guard)" : `Toggle ${d.name}`}
                     onClick={(e) => e.stopPropagation()}
                     onChange={(e) => onToggle(d, e.target.checked, "GUI")}
                   />
@@ -246,7 +251,9 @@ export function DisplaysView({
             <span>
               {selected.is_active && activeDisplays.length <= 1
                 ? "Last active screen locked ON by Never-Blind Guard. At least one display must stay active."
-                : `Safe to disconnect: DisplayControl enforces the Never-Blind guard and starts a ${confirmSeconds}s revert confirmation.`}
+                : confirmEnabled
+                  ? "Safe to disconnect: DisplayControl asks for confirmation before turning off a display and enforces the Never-Blind guard."
+                  : "Safe to disconnect: DisplayControl enforces the Never-Blind guard and restores your built-in display on external unplug."}
             </span>
           </div>
           <div className="inspector-actions">

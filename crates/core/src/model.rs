@@ -78,6 +78,17 @@ pub struct DisplayInfo {
 }
 
 impl DisplayInfo {
+    /// ASCII `"unkn"` (`0x756E6B6E`) used by macOS WindowServer for temporary virtual placeholders.
+    pub const VIRTUAL_VENDOR_UNKN: u32 = 0x756E_6B6E;
+    /// ASCII `"virt"` (`0x76697274`) used by macOS WindowServer for temporary virtual placeholders.
+    pub const VIRTUAL_MODEL_VIRT: u32 = 0x7669_7274;
+
+    pub fn is_virtual_placeholder(&self) -> bool {
+        self.vendor_id == 0
+            || self.vendor_id == Self::VIRTUAL_VENDOR_UNKN
+            || self.model_id == Self::VIRTUAL_MODEL_VIRT
+    }
+
     pub fn pixel_count(&self) -> u64 {
         u64::from(self.native_width) * u64::from(self.native_height)
     }

@@ -95,10 +95,22 @@ pub fn validate_set_enabled(
 
 /// Evaluates whether the watcher should automatically restore the built-in screen
 /// or engage Open-Lid Clamshell Mode after a topology change.
+///
+/// `external_just_connected` must be `true` ONLY on a `0 -> >=1` external monitor
+/// connect transition so Open-Lid Clamshell never fights manual user toggles.
 pub fn evaluate_fallback(
     topology: &DisplayTopology,
     settings: &Settings,
     after_wake: bool,
+) -> FallbackAction {
+    evaluate_fallback_edge(topology, settings, after_wake, false)
+}
+
+pub fn evaluate_fallback_edge(
+    topology: &DisplayTopology,
+    settings: &Settings,
+    after_wake: bool,
+    external_just_connected: bool,
 ) -> FallbackAction {
     let active_total = topology.active_count();
     let active_ext = topology.active_external_count();
@@ -122,7 +134,7 @@ pub fn evaluate_fallback(
             };
         }
 
-        if settings.open_lid_clamshell && builtin.is_active && active_ext > 0 {
+        if external_just_connected && settings.open_lid_clamshell && builtin.is_active && active_ext > 0 {
             if let Some(ext) = topology
                 .displays
                 .iter()
@@ -226,19 +238,30 @@ mod tests {
     }
 
     #[test]
-    fn engages_open_lid_clamshell_when_enabled() {
+    fn engages_open_lid_clamshell_only_on_connect_edge() {
         let topo = sample_topology(true, true, true);
         let settings = Settings {
             open_lid_clamshell: true,
             ..Settings::default()
         };
+        // Steady state (user manually turned built-in back ON): MUST NOT fight user!
+        assert_eq!(evaluate_fallback(&topo, &settings, false), FallbackAction::None);
+        // Fresh external connect edge (0 -> 1): applies Open-Lid Clamshell.
         assert_eq!(
-            evaluate_fallback(&topo, &settings, false),
+            evaluate_fallback_edge(&topo, &settings, false, true),
             FallbackAction::ApplyOpenLidClamshell {
                 builtin_cg_id: 1,
                 external_cg_id: 2
             }
         );
+    }
+
+    #[test]
+    fn identifies_macos_virtual_placeholder_displays() {
+        let mut topo = sample_topology(true, true, true);
+        assert!(!topo.displays[0].is_virtual_placeholder());
+        topo.displays[0].vendor_id = DisplayInfo::VIRTUAL_VENDOR_UNKN;
+        assert!(topo.displays[0].is_virtual_placeholder());
     }
 
     #[test]
