@@ -24,6 +24,7 @@ impl SyntheticDisplayBackend {
                 is_builtin: true,
                 is_connected: true,
                 is_active: true,
+                is_asleep: false,
                 is_primary: true,
                 bounds: DisplayBounds::new(0.0, 0.0, 1792.0, 1120.0),
                 native_width: 3072,
@@ -49,6 +50,7 @@ impl SyntheticDisplayBackend {
                     },
                 ],
                 brightness: 82,
+                brightness_supported: true,
                 warmth_k: 6500,
                 contrast: 100,
             },
@@ -63,6 +65,7 @@ impl SyntheticDisplayBackend {
                 is_builtin: false,
                 is_connected: true,
                 is_active: true,
+                is_asleep: false,
                 is_primary: false,
                 bounds: DisplayBounds::new(1792.0, 0.0, 2048.0, 1152.0),
                 native_width: 2048,
@@ -78,6 +81,7 @@ impl SyntheticDisplayBackend {
                     hidpi: false,
                 }],
                 brightness: 74,
+                brightness_supported: false,
                 warmth_k: 6500,
                 contrast: 100,
             },
@@ -195,6 +199,34 @@ impl DisplayBackend for SyntheticDisplayBackend {
         Ok(())
     }
 
+    fn set_brightness(&self, cg_id: u32, brightness: u8) -> Result<(), DisplayError> {
+        let mut topo = self.inner.lock().expect("synthetic lock");
+        let target = topo
+            .displays
+            .iter_mut()
+            .find(|d| d.cg_id == cg_id && d.is_connected)
+            .ok_or_else(|| PolicyError::DisplayNotFound(cg_id.to_string()))?;
+        if !target.brightness_supported {
+            return Err(DisplayError::Backend(
+                "software brightness is not supported on this display".to_string(),
+            ));
+        }
+        target.brightness = brightness.min(100);
+        Ok(())
+    }
+
+    fn set_tone(&self, cg_id: u32, warmth_k: u16, contrast: u8) -> Result<(), DisplayError> {
+        let mut topo = self.inner.lock().expect("synthetic lock");
+        let target = topo
+            .displays
+            .iter_mut()
+            .find(|d| d.cg_id == cg_id && d.is_connected)
+            .ok_or_else(|| PolicyError::DisplayNotFound(cg_id.to_string()))?;
+        target.warmth_k = warmth_k.clamp(3800, 6500);
+        target.contrast = contrast.clamp(80, 130);
+        Ok(())
+    }
+
     fn restore_all(&self) -> Result<(), DisplayError> {
         let mut topo = self.inner.lock().expect("synthetic lock");
         for d in &mut topo.displays {
@@ -247,6 +279,27 @@ mod tests {
         let backend = SyntheticDisplayBackend::new_dual();
         backend.set_display_enabled(1, false).unwrap();
         let err = backend.set_display_enabled(2, false).unwrap_err();
+        assert!(matches!(
+            err,
+            DisplayError::Policy(PolicyError::CannotDisableLastActiveDisplay)
+        ));
+    }
+
+    #[test]
+    fn batch_changes_apply_in_enable_then_disable_order() {
+        let backend = SyntheticDisplayBackend::new_dual();
+        // Enable external (already on), disable builtin, promote external in one request.
+        backend
+            .apply_display_changes(&[(1, false)], Some(2))
+            .unwrap();
+        let topo = backend.topology().unwrap();
+        assert!(!topo.builtin().unwrap().is_active);
+        assert!(topo.external().unwrap().is_active);
+        assert!(topo.external().unwrap().is_primary);
+        // Never-Blind guard must still reject a batch that ends with zero active displays.
+        let err = backend
+            .apply_display_changes(&[(2, false)], None)
+            .unwrap_err();
         assert!(matches!(
             err,
             DisplayError::Policy(PolicyError::CannotDisableLastActiveDisplay)

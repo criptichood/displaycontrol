@@ -8,11 +8,9 @@ use std::path::{Path, PathBuf};
 pub struct Settings {
     pub open_lid_clamshell: bool,
     pub confirm_enabled: bool,
-    pub confirm_seconds: u16,
     pub launch_at_login: bool,
     pub hide_to_tray_on_close: bool,
     pub restore_on_quit: bool,
-    pub launch_agent_enabled: bool,
     pub debounce_ms: u64,
     pub wake_settle_ms: u64,
     pub restore_hotkey: String,
@@ -23,11 +21,9 @@ impl Default for Settings {
         Self {
             open_lid_clamshell: false,
             confirm_enabled: true,
-            confirm_seconds: 15,
             launch_at_login: true,
             hide_to_tray_on_close: true,
             restore_on_quit: true,
-            launch_agent_enabled: false,
             debounce_ms: 350,
             wake_settle_ms: 1500,
             restore_hotkey: "Cmd+Option+Shift+R".to_string(),
@@ -38,6 +34,8 @@ impl Default for Settings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AppState {
     pub last_builtin_uuid: Option<String>,
+    #[serde(default)]
+    pub last_builtin_cg_id: Option<u32>,
     pub disabled_display_uuids: Vec<String>,
     pub active_profile_id: Option<String>,
     #[serde(default)]
@@ -104,7 +102,7 @@ mod tests {
         let path = dir.join("settings.json");
         let s = Settings {
             open_lid_clamshell: true,
-            confirm_seconds: 20,
+            debounce_ms: 500,
             ..Settings::default()
         };
 

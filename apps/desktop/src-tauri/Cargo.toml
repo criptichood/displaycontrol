@@ -8,6 +8,11 @@ license = "MIT"
 name = "displaycontrol_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Production builds must enable this feature so Tauri embeds ../dist instead of
+# loading build.devUrl (otherwise another local dev server on port 1420 could load).
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

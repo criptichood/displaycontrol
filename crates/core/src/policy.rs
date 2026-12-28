@@ -115,6 +115,18 @@ pub fn evaluate_fallback_edge(
     let active_total = topology.active_count();
     let active_ext = topology.active_external_count();
 
+    // Display/system sleep is not an unplug. While an external display is asleep,
+    // never treat it as disconnected and never reconfigure WindowServer mid-sleep.
+    if !after_wake {
+        let external_asleep = topology
+            .displays
+            .iter()
+            .any(|d| !d.is_builtin && d.is_connected && d.is_asleep);
+        if external_asleep {
+            return FallbackAction::None;
+        }
+    }
+
     if let Some(builtin) = topology.builtin() {
         if active_total == 0 {
             return FallbackAction::RestoreBuiltin {
@@ -168,6 +180,7 @@ mod tests {
             is_builtin: true,
             is_connected: true,
             is_active: builtin_active,
+            is_asleep: false,
             is_primary: builtin_active,
             bounds: DisplayBounds::new(0.0, 0.0, 1792.0, 1120.0),
             native_width: 3072,
@@ -176,6 +189,7 @@ mod tests {
             hidpi: true,
             modes: vec![],
             brightness: 82,
+            brightness_supported: true,
             warmth_k: 6500,
             contrast: 100,
         }];
@@ -192,6 +206,7 @@ mod tests {
                 is_builtin: false,
                 is_connected: true,
                 is_active: ext_active,
+                is_asleep: false,
                 is_primary: !builtin_active && ext_active,
                 bounds: DisplayBounds::new(1792.0, 0.0, 2048.0, 1152.0),
                 native_width: 2048,
@@ -200,6 +215,7 @@ mod tests {
                 hidpi: false,
                 modes: vec![],
                 brightness: 74,
+                brightness_supported: false,
                 warmth_k: 6500,
                 contrast: 100,
             });
@@ -254,6 +270,32 @@ mod tests {
                 external_cg_id: 2
             }
         );
+    }
+
+    #[test]
+    fn does_not_restore_builtin_when_external_is_asleep() {
+        let mut topo = sample_topology(false, true, false);
+        if let Some(ext) = topo.displays.iter_mut().find(|d| !d.is_builtin) {
+            ext.is_asleep = true;
+        }
+        let settings = Settings {
+            open_lid_clamshell: true,
+            ..Settings::default()
+        };
+        // Display sleep is not an unplug: keep builtin off and touch nothing.
+        assert_eq!(evaluate_fallback(&topo, &settings, false), FallbackAction::None);
+    }
+
+    #[test]
+    fn restores_builtin_after_wake_if_external_is_still_asleep() {
+        let mut topo = sample_topology(false, true, false);
+        if let Some(ext) = topo.displays.iter_mut().find(|d| !d.is_builtin) {
+            ext.is_asleep = true;
+        }
+        assert!(matches!(
+            evaluate_fallback(&topo, &Settings::default(), true),
+            FallbackAction::RestoreBuiltin { cg_id: 1, .. }
+        ));
     }
 
     #[test]

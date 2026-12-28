@@ -80,6 +80,14 @@ impl EventLog {
             .collect()
     }
 
+    pub fn clear(&self) -> io::Result<()> {
+        if let Some(parent) = self.path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::File::create(&self.path)?;
+        Ok(())
+    }
+
     fn trim_if_needed(&self) -> io::Result<()> {
         let contents = fs::read_to_string(&self.path)?;
         let lines: Vec<&str> = contents.lines().collect();

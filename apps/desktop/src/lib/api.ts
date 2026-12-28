@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  DiagnosticReport,
   DisplayProfile,
   DisplayTopology,
   EventEntry,
@@ -14,11 +15,9 @@ function isTauriRuntime(): boolean {
 const FALLBACK_SETTINGS: Settings = {
   open_lid_clamshell: false,
   confirm_enabled: true,
-  confirm_seconds: 15,
   launch_at_login: true,
   hide_to_tray_on_close: true,
   restore_on_quit: true,
-  launch_agent_enabled: false,
   debounce_ms: 350,
   wake_settle_ms: 1500,
   restore_hotkey: "Cmd+Option+Shift+R",
@@ -52,6 +51,7 @@ const FALLBACK_TOPOLOGY: DisplayTopology = {
         { logical_width: 3072, logical_height: 1920, pixel_width: 3072, pixel_height: 1920, refresh_hz: 60, hidpi: false },
       ],
       brightness: 82,
+      brightness_supported: true,
       warmth_k: 6500,
       contrast: 100,
     },
@@ -77,6 +77,7 @@ const FALLBACK_TOPOLOGY: DisplayTopology = {
         { logical_width: 1600, logical_height: 900, pixel_width: 1600, pixel_height: 900, refresh_hz: 60, hidpi: false },
       ],
       brightness: 74,
+      brightness_supported: false,
       warmth_k: 6500,
       contrast: 100,
     },
@@ -108,6 +109,27 @@ export async function setPrimaryDisplay(cgId: number): Promise<DisplayTopology> 
     throw new Error("CoreGraphics control requires the native Tauri desktop runtime.");
   }
   return invoke<DisplayTopology>("set_primary_display", { cgId });
+}
+
+export async function setDisplayBrightness(
+  cgId: number,
+  brightness: number,
+): Promise<DisplayTopology> {
+  if (!isTauriRuntime()) {
+    throw new Error("Brightness control requires the native Tauri desktop runtime.");
+  }
+  return invoke<DisplayTopology>("set_display_brightness", { cgId, brightness });
+}
+
+export async function setDisplayTone(
+  cgId: number,
+  warmthK: number,
+  contrast: number,
+): Promise<DisplayTopology> {
+  if (!isTauriRuntime()) {
+    throw new Error("Tone control requires the native Tauri desktop runtime.");
+  }
+  return invoke<DisplayTopology>("set_display_tone", { cgId, warmthK, contrast });
 }
 
 export async function restoreAllDisplays(source = "GUI"): Promise<DisplayTopology> {
@@ -165,4 +187,14 @@ export async function getEvents(): Promise<EventEntry[]> {
     ];
   }
   return invoke<EventEntry[]>("get_events");
+}
+
+export async function clearEvents(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("clear_events");
+}
+
+export async function getDiagnosticReports(): Promise<DiagnosticReport[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<DiagnosticReport[]>("get_diagnostic_reports");
 }

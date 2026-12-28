@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { getDiagnosticReports } from "../lib/api";
 import { formatTimestamp } from "../lib/format";
-import type { EventEntry, Settings } from "../lib/types";
+import type { DiagnosticReport, EventEntry, Settings } from "../lib/types";
 
 export function SafetyView({
   settings,
@@ -46,7 +47,7 @@ export function SafetyView({
           <label className="toggle-row">
             <div>
               <span className="row-title">Confirm Before Turning Off Display</span>
-              <span className="row-desc">Ask for confirmation before disabling a display at the OS level.</span>
+              <span className="row-desc">Ask first; the display is only disabled after you confirm.</span>
             </div>
             <input
               type="checkbox"
@@ -61,9 +62,36 @@ export function SafetyView({
   );
 }
 
-export function ActivityView({ events }: { events: EventEntry[] }) {
+export function ActivityView({
+  events,
+  onClearEvents,
+}: {
+  events: EventEntry[];
+  onClearEvents: () => void;
+}) {
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
+  const [diagnostics, setDiagnostics] = useState<DiagnosticReport[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void getDiagnosticReports()
+      .then((items) => {
+        if (!cancelled) setDiagnostics(items);
+      })
+      .catch(() => {
+        if (!cancelled) setDiagnostics([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const refreshDiagnostics = () => {
+    void getDiagnosticReports()
+      .then(setDiagnostics)
+      .catch(() => setDiagnostics([]));
+  };
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -92,13 +120,18 @@ export function ActivityView({ events }: { events: EventEntry[] }) {
             </button>
           ))}
         </div>
-        <input
-          type="search"
-          className="search-input"
-          placeholder="Filter events…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <input
+            type="search"
+            className="search-input"
+            placeholder="Filter events…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <button className="btn btn-xs btn-hud-danger" onClick={onClearEvents}>
+            Clear Activity Log
+          </button>
+        </div>
       </div>
       <div className="card table-card">
         <table className="log-table">
@@ -112,6 +145,13 @@ export function ActivityView({ events }: { events: EventEntry[] }) {
             </tr>
           </thead>
           <tbody>
+            {filtered.length === 0 && (
+              <tr>
+                <td colSpan={5} style={{ opacity: 0.65 }}>
+                  No activity events recorded.
+                </td>
+              </tr>
+            )}
             {filtered.map((ev, idx) => (
               <tr key={idx}>
                 <td className="mono">{formatTimestamp(ev.timestamp_secs)}</td>
@@ -123,6 +163,44 @@ export function ActivityView({ events }: { events: EventEntry[] }) {
             ))}
           </tbody>
         </table>
+      </div>
+
+      <div className="section-header" style={{ marginTop: 18 }}>
+        <div>
+          <h2 className="card-title-caps">Crash and Diagnostic Reports</h2>
+          <p className="card-sub">
+            Recent DisplayControl and WindowServer reports from macOS DiagnosticReports.
+          </p>
+        </div>
+        <button className="btn btn-xs btn-hud" onClick={refreshDiagnostics}>
+          Refresh Reports
+        </button>
+      </div>
+      <div className="card table-card">
+        {diagnostics.length === 0 ? (
+          <div style={{ padding: 16, opacity: 0.65 }}>
+            No recent DisplayControl or WindowServer crash reports found.
+          </div>
+        ) : (
+          <table className="log-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Report</th>
+                <th>Summary</th>
+              </tr>
+            </thead>
+            <tbody>
+              {diagnostics.map((item) => (
+                <tr key={item.name}>
+                  <td className="mono">{formatTimestamp(item.modified_secs)}</td>
+                  <td className="mono">{item.name}</td>
+                  <td>{item.summary}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
     </>
   );
@@ -143,7 +221,7 @@ export function SettingsView({
           <label className="toggle-row">
             <div>
               <span className="row-title">Launch DisplayControl at Login</span>
-              <span className="row-desc">Start quietly in the macOS Menu Bar.</span>
+              <span className="row-desc">Auto-start quietly when you log into macOS.</span>
             </div>
             <input
               type="checkbox"

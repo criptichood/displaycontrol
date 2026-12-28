@@ -3,6 +3,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import {
   applyProfile,
+  clearEvents,
   getEvents,
   getProfiles,
   getSettings,
@@ -11,7 +12,9 @@ import {
   listenTopologyChanged,
   restoreAllDisplays,
   saveSettings,
+  setDisplayBrightness,
   setDisplayEnabled,
+  setDisplayTone,
   setPrimaryDisplay,
 } from "./lib/api";
 import type {
@@ -154,6 +157,32 @@ export default function App() {
     }
   }
 
+  async function handleSetBrightness(cgId: number, brightness: number) {
+    try {
+      setTopology(await setDisplayBrightness(cgId, brightness));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleSetTone(cgId: number, warmthK: number, contrast: number) {
+    try {
+      setTopology(await setDisplayTone(cgId, warmthK, contrast));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleClearEvents() {
+    try {
+      await clearEvents();
+      setEvents([]);
+      showToast("Activity log cleared.");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   async function handleRestoreAll(source = "Top Bar") {
     try {
       setPendingDisable(null);
@@ -228,12 +257,18 @@ export default function App() {
                 topology={topology}
                 targetId={improveId}
                 onSelectTarget={setImproveId}
+                onSetBrightness={(cgId, brightness) => void handleSetBrightness(cgId, brightness)}
+                onSetTone={(cgId, warmthK, contrast) =>
+                  void handleSetTone(cgId, warmthK, contrast)
+                }
               />
             )}
             {view === "safety" && settings && (
               <SafetyView settings={settings} onUpdateSettings={(p) => void handleUpdateSettings(p)} />
             )}
-            {view === "activity" && <ActivityView events={events} />}
+            {view === "activity" && (
+              <ActivityView events={events} onClearEvents={() => void handleClearEvents()} />
+            )}
             {view === "settings" && settings && (
               <SettingsView settings={settings} onUpdateSettings={(p) => void handleUpdateSettings(p)} />
             )}

@@ -7,18 +7,27 @@ interface ResBrightnessViewProps {
   topology: DisplayTopology;
   targetId: number | null;
   onSelectTarget: (cgId: number) => void;
+  onSetBrightness: (cgId: number, brightness: number) => void;
+  onSetTone: (cgId: number, warmthK: number, contrast: number) => void;
 }
 
 export function ResBrightnessView({
   topology,
   targetId,
   onSelectTarget,
+  onSetBrightness,
+  onSetTone,
 }: ResBrightnessViewProps) {
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [brightness, setBrightness] = useState(82);
   const [warmthK, setWarmthK] = useState(6500);
   const [contrast, setContrast] = useState(100);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const brightnessTimer = useRef<number | null>(null);
+  const toneTimer = useRef<number | null>(null);
+
+  const target: DisplayInfo | undefined =
+    topology.displays.find((d) => d.cg_id === targetId) ?? topology.displays[0];
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -37,9 +46,58 @@ export function ResBrightnessView({
     };
   }, []);
 
-  const target: DisplayInfo | undefined =
-    topology.displays.find((d) => d.cg_id === targetId) ?? topology.displays[0];
+  useEffect(() => {
+    if (brightnessTimer.current !== null) {
+      window.clearTimeout(brightnessTimer.current);
+      brightnessTimer.current = null;
+    }
+    if (toneTimer.current !== null) {
+      window.clearTimeout(toneTimer.current);
+      toneTimer.current = null;
+    }
+    if (!target) return;
+    setBrightness(target.brightness);
+    setWarmthK(target.warmth_k);
+    setContrast(target.contrast);
+    // Sync local controls only when the selected display changes so pending
+    // drag values are never overwritten by an earlier debounced backend reply.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target?.cg_id]);
+
+  useEffect(
+    () => () => {
+      if (brightnessTimer.current !== null) window.clearTimeout(brightnessTimer.current);
+      if (toneTimer.current !== null) window.clearTimeout(toneTimer.current);
+    },
+    [],
+  );
+
   if (!target) return null;
+
+  const active = target.is_active;
+  const brightnessSupported = target.brightness_supported;
+  const brightnessDisabled = !active || !brightnessSupported;
+  const toneDisabled = !active;
+
+  const scheduleBrightness = (value: number) => {
+    if (brightnessDisabled) return;
+    if (brightnessTimer.current !== null) window.clearTimeout(brightnessTimer.current);
+    const cgId = target.cg_id;
+    brightnessTimer.current = window.setTimeout(() => {
+      brightnessTimer.current = null;
+      onSetBrightness(cgId, value);
+    }, 120);
+  };
+
+  const scheduleTone = (nextWarmth: number, nextContrast: number) => {
+    if (toneDisabled) return;
+    if (toneTimer.current !== null) window.clearTimeout(toneTimer.current);
+    const cgId = target.cg_id;
+    toneTimer.current = window.setTimeout(() => {
+      toneTimer.current = null;
+      onSetTone(cgId, nextWarmth, nextContrast);
+    }, 120);
+  };
 
   const modes =
     target.modes.length > 0
@@ -78,7 +136,7 @@ export function ResBrightnessView({
               </span>
             </span>
             <span className="cs-right">
-              <span className="pill cyan">{target.is_primary ? "Primary" : "Active"}</span>
+              <span className="pill cyan">{target.is_primary ? "Primary" : active ? "Active" : "OFF"}</span>
             </span>
           </button>
           {dropdownOpen && (
@@ -146,19 +204,17 @@ export function ResBrightnessView({
             <div>
               <h3 className="card-title">Brightness and Tone</h3>
               <p className="card-sub">
-                Software warmth and contrast reset on quit or <kbd>⌘⌥⇧R</kbd>.
+                {!active
+                  ? "Display is off. Turn it on to adjust brightness and tone."
+                  : brightnessSupported
+                    ? "Real display brightness plus software warmth and contrast; tone resets on quit."
+                    : "This display has no software brightness control — use its physical buttons. Software warmth and contrast still apply and reset on quit."}
               </p>
             </div>
-            <button
-              className="btn btn-xs btn-hud"
-              onClick={() => {
-                setBrightness(82);
-                setWarmthK(6500);
-                setContrast(100);
-              }}
-            >
-              Reset
-            </button>
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              {!brightnessSupported && <span className="pill muted">Brightness unsupported</span>}
+              <span className="pill cyan">{target.hidpi ? "HiDPI 2×" : "1×"}</span>
+            </div>
           </div>
           <div className="tone-preview">
             <div className="tone-grid" />
@@ -179,31 +235,115 @@ export function ResBrightnessView({
               <circle cx={210 + ((contrast - 80) / 50) * 76} cy="62" r="4" fill="#7C7BFF" />
             </svg>
             <div className="tone-preview-meta mono">
-              {brightness}% · {warmthK}K · {(contrast / 100).toFixed(2)}×
+              {brightnessSupported ? `${brightness}%` : "brightness n/a"} · {warmthK}K · {(contrast / 100).toFixed(2)}×
             </div>
           </div>
           <div className="slider-group">
             <div className="slider-row">
               <div className="slider-label-row">
                 <span>Brightness</span>
-                <span className="mono cyan-text">{brightness}%</span>
+                <span
+                  className={`mono ${brightnessDisabled ? "" : "cyan-text"}`}
+                  style={brightnessDisabled ? { opacity: 0.55 } : undefined}
+                >
+                  {brightnessSupported ? `${brightness}%` : "Not supported"}
+                </span>
               </div>
-              <input type="range" className="range-cyan" min={10} max={100} value={brightness} onChange={(e) => setBrightness(Number(e.target.value))} />
+              <input
+                type="range"
+                className="range-cyan"
+                min={10}
+                max={100}
+                value={brightness}
+                disabled={brightnessDisabled}
+                title={
+                  !active
+                    ? "Display is off"
+                    : !brightnessSupported
+                      ? "This display does not support software brightness control"
+                      : "Display brightness"
+                }
+                onChange={(e) => {
+                  const value = Number(e.target.value);
+                  setBrightness(value);
+                  scheduleBrightness(value);
+                }}
+              />
             </div>
             <div className="slider-row">
               <div className="slider-label-row">
                 <span>Warmth (Gamma Shift)</span>
-                <span className="mono amber-text">{warmthK} K</span>
+                <span
+                  className="mono amber-text"
+                  style={toneDisabled ? { opacity: 0.55 } : undefined}
+                >
+                  {warmthK} K
+                </span>
               </div>
-              <input type="range" className="range-amber" min={3800} max={6500} step={100} value={warmthK} onChange={(e) => setWarmthK(Number(e.target.value))} />
+              <input
+                type="range"
+                className="range-amber"
+                min={3800}
+                max={6500}
+                step={100}
+                value={warmthK}
+                disabled={toneDisabled}
+                title={toneDisabled ? "Turn the display on to adjust tone" : "Software gamma warmth"}
+                onChange={(e) => {
+                  const value = Number(e.target.value);
+                  setWarmthK(value);
+                  scheduleTone(value, contrast);
+                }}
+              />
             </div>
             <div className="slider-row">
               <div className="slider-label-row">
                 <span>Contrast</span>
-                <span className="mono violet-text">{contrast}%</span>
+                <span
+                  className="mono violet-text"
+                  style={toneDisabled ? { opacity: 0.55 } : undefined}
+                >
+                  {contrast}%
+                </span>
               </div>
-              <input type="range" className="range-violet" min={80} max={130} value={contrast} onChange={(e) => setContrast(Number(e.target.value))} />
+              <input
+                type="range"
+                className="range-violet"
+                min={80}
+                max={130}
+                value={contrast}
+                disabled={toneDisabled}
+                title={toneDisabled ? "Turn the display on to adjust contrast" : "Software gamma contrast"}
+                onChange={(e) => {
+                  const value = Number(e.target.value);
+                  setContrast(value);
+                  scheduleTone(warmthK, value);
+                }}
+              />
             </div>
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <button
+              className="btn btn-xs btn-hud"
+              disabled={!active}
+              onClick={() => {
+                if (brightnessTimer.current !== null) {
+                  window.clearTimeout(brightnessTimer.current);
+                  brightnessTimer.current = null;
+                }
+                if (toneTimer.current !== null) {
+                  window.clearTimeout(toneTimer.current);
+                  toneTimer.current = null;
+                }
+                setBrightness(82);
+                setWarmthK(6500);
+                setContrast(100);
+                if (brightnessSupported) onSetBrightness(target.cg_id, 82);
+                if (!toneDisabled) onSetTone(target.cg_id, 6500, 100);
+              }}
+            >
+              Reset Brightness and Tone
+            </button>
           </div>
         </div>
       </div>

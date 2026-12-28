@@ -65,6 +65,10 @@ pub struct DisplayInfo {
     pub is_builtin: bool,
     pub is_connected: bool,
     pub is_active: bool,
+    /// True when the display is powered down in display/system sleep.
+    /// A sleeping connected display must not be treated as physically unplugged.
+    #[serde(default)]
+    pub is_asleep: bool,
     pub is_primary: bool,
     pub bounds: DisplayBounds,
     pub native_width: u32,
@@ -73,6 +77,10 @@ pub struct DisplayInfo {
     pub hidpi: bool,
     pub modes: Vec<DisplayMode>,
     pub brightness: u8,
+    /// True when the display exposes a software-controllable brightness channel.
+    /// External monitors with only physical buttons report false.
+    #[serde(default)]
+    pub brightness_supported: bool,
     pub warmth_k: u16,
     pub contrast: u8,
 }
@@ -87,6 +95,19 @@ impl DisplayInfo {
         self.vendor_id == 0
             || self.vendor_id == Self::VIRTUAL_VENDOR_UNKN
             || self.model_id == Self::VIRTUAL_MODEL_VIRT
+    }
+
+    /// Empty slots returned by SkyLight's full display list (offline, 1×1,
+    /// all-FF UUID) are not real displays and must never appear in the UI.
+    pub fn is_phantom(&self) -> bool {
+        if self.is_builtin {
+            return false;
+        }
+        self.persistent_uuid
+            .to_ascii_uppercase()
+            .starts_with("FFFFFFFF-")
+            || (self.native_width <= 1 && self.native_height <= 1)
+            || (self.bounds.width <= 1.0 && self.bounds.height <= 1.0)
     }
 
     pub fn pixel_count(&self) -> u64 {

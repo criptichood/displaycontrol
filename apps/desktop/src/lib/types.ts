@@ -33,6 +33,7 @@ export interface DisplayInfo {
   hidpi: boolean;
   modes: DisplayMode[];
   brightness: number;
+  brightness_supported: boolean;
   warmth_k: number;
   contrast: number;
 }
@@ -59,11 +60,9 @@ export interface DisplayProfile {
 export interface Settings {
   open_lid_clamshell: boolean;
   confirm_enabled: boolean;
-  confirm_seconds: number;
   launch_at_login: boolean;
   hide_to_tray_on_close: boolean;
   restore_on_quit: boolean;
-  launch_agent_enabled: boolean;
   debounce_ms: number;
   wake_settle_ms: number;
   restore_hotkey: string;
@@ -75,6 +74,12 @@ export interface EventEntry {
   source: string;
   message: string;
   status: string;
+}
+
+export interface DiagnosticReport {
+  name: string;
+  modified_secs: number;
+  summary: string;
 }
 
 export type ViewId =

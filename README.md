@@ -34,7 +34,7 @@ Turning off displays via low-level CoreGraphics APIs requires strict guardrails.
 
 1. **Never-Blind Guard:** Hard-blocks disabling the sole remaining active display across the UI, Menu Bar tray, CLI, and Rust policy engine. The last active display stays visibly locked on.
 2. **Automatic Disconnect Fallback:** A dedicated `CFRunLoop` thread watches `CGDisplayRegisterReconfigurationCallback` with trailing-edge debouncing (`350 ms` default) and re-enables the built-in display if zero external displays remain active.
-3. **15-Second Auto-Revert Confirmation:** Turning off a display from the GUI starts a configurable countdown dialog. If unconfirmed, the display automatically turns back on.
+3. **Pre-Action Confirmation:** Turning off a display from the GUI asks for confirmation first. The OS-level change is only applied after you confirm.
 4. **Restore on Quit:** When enabled (default), quitting the app restores any disconnected display so you are never left without the background watcher.
 5. **Re-Entrancy Protection:** An RAII guard suppresses self-triggered reconfiguration callbacks to prevent feedback loops.
 
