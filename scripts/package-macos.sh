@@ -3,80 +3,112 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_DIR="$ROOT_DIR/apps/desktop"
-VERSION="$(node -p "require('$APP_DIR/package.json').version")"
-ARCH="$(uname -m)"
-DIST_DIR="$ROOT_DIR/dist"
-STAGE_DIR="$DIST_DIR/dmg-stage"
-RW_DMG="$DIST_DIR/DisplayControl-rw.dmg"
-DMG_PATH="$DIST_DIR/DisplayControl-${VERSION}-${ARCH}.dmg"
-BG_PNG="$ROOT_DIR/scripts/dmg-background.png"
-VOL_NAME="DisplayControl"
+OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist}"
+TARGET="${1:-}"
+VERSION="$(node -p "JSON.parse(require('fs').readFileSync('$APP_DIR/package.json', 'utf8')).version")"
+
+if [[ -n "$TARGET" ]]; then
+  case "$TARGET" in
+    universal-apple-darwin)
+      ARCH_LABEL="universal"
+      BUNDLE_DIR="$APP_DIR/src-tauri/target/universal-apple-darwin/release/bundle/macos"
+      ;;
+    aarch64-apple-darwin)
+      ARCH_LABEL="arm64"
+      BUNDLE_DIR="$APP_DIR/src-tauri/target/$TARGET/release/bundle/macos"
+      ;;
+    x86_64-apple-darwin)
+      ARCH_LABEL="x64"
+      BUNDLE_DIR="$APP_DIR/src-tauri/target/$TARGET/release/bundle/macos"
+      ;;
+    *)
+      echo "Unsupported macOS target: $TARGET" >&2
+      exit 1
+      ;;
+  esac
+else
+  case "$(uname -m)" in
+    arm64) ARCH_LABEL="arm64" ;;
+    x86_64) ARCH_LABEL="x64" ;;
+    *) ARCH_LABEL="$(uname -m)" ;;
+  esac
+  BUNDLE_DIR="$APP_DIR/src-tauri/target/release/bundle/macos"
+fi
+
+require_target() {
+  if ! rustup target list --installed | grep -qx "$1"; then
+    echo "Missing Rust target $1. Install it with: rustup target add $1" >&2
+    exit 1
+  fi
+}
 
 echo "1/5 Building release displayctl CLI..."
-(cd "$ROOT_DIR" && cargo build --release -p displayctl)
+if [[ "$TARGET" == "universal-apple-darwin" ]]; then
+  require_target x86_64-apple-darwin
+  require_target aarch64-apple-darwin
+  (cd "$ROOT_DIR" && cargo build --release -p displayctl --target x86_64-apple-darwin)
+  (cd "$ROOT_DIR" && cargo build --release -p displayctl --target aarch64-apple-darwin)
+  mkdir -p "$ROOT_DIR/target/universal-apple-darwin/release"
+  CLI_BIN="$ROOT_DIR/target/universal-apple-darwin/release/displayctl"
+  lipo -create \
+    "$ROOT_DIR/target/x86_64-apple-darwin/release/displayctl" \
+    "$ROOT_DIR/target/aarch64-apple-darwin/release/displayctl" \
+    -output "$CLI_BIN"
+elif [[ -n "$TARGET" ]]; then
+  require_target "$TARGET"
+  (cd "$ROOT_DIR" && cargo build --release -p displayctl --target "$TARGET")
+  CLI_BIN="$ROOT_DIR/target/$TARGET/release/displayctl"
+else
+  (cd "$ROOT_DIR" && cargo build --release -p displayctl)
+  CLI_BIN="$ROOT_DIR/target/release/displayctl"
+fi
 
-echo "2/5 Building Tauri v2 DisplayControl.app bundle..."
-(cd "$APP_DIR" && npm run tauri build -- --bundles app)
+echo "2/5 Building Tauri v2 DisplayControl.app bundle (${TARGET:-host})..."
+if [[ -n "$TARGET" ]]; then
+  (cd "$APP_DIR" && CI=true npx tauri build --target "$TARGET" --bundles app)
+else
+  (cd "$APP_DIR" && CI=true npx tauri build --bundles app)
+fi
 
-APP_BUNDLE="$(find "$APP_DIR/src-tauri/target/release/bundle/macos" -maxdepth 1 -name "*.app" | head -n 1)"
-if [[ -z "$APP_BUNDLE" || ! -d "$APP_BUNDLE" ]]; then
-  echo "Could not locate built .app bundle." >&2
+APP_BUNDLE="$BUNDLE_DIR/DisplayControl.app"
+if [[ ! -d "$APP_BUNDLE" ]]; then
+  echo "Could not locate built .app bundle at $APP_BUNDLE" >&2
   exit 1
 fi
 
-echo "3/5 Bundling displayctl and signing $APP_BUNDLE..."
-cp "$ROOT_DIR/target/release/displayctl" "$APP_BUNDLE/Contents/MacOS/displayctl"
+echo "3/5 Bundling displayctl, verifying architectures, and signing $APP_BUNDLE..."
+cp "$CLI_BIN" "$APP_BUNDLE/Contents/MacOS/displayctl"
 chmod +x "$APP_BUNDLE/Contents/MacOS/displayctl"
-"$ROOT_DIR/scripts/sign-macos-app.sh" "$APP_BUNDLE"
 
-echo "4/5 Preparing custom styled DMG image..."
-# Detach any stale mount with the same name
-if [[ -d "/Volumes/$VOL_NAME" ]]; then
-  hdiutil detach "/Volumes/$VOL_NAME" -quiet || hdiutil detach "/Volumes/$VOL_NAME" -force -quiet || true
+APP_EXE="$APP_BUNDLE/Contents/MacOS/displaycontrol-app"
+if [[ "$TARGET" == "universal-apple-darwin" ]]; then
+  for binary in "$APP_EXE" "$APP_BUNDLE/Contents/MacOS/displayctl"; do
+    archs="$(lipo -archs "$binary")"
+    echo "$(basename "$binary") architectures: $archs"
+    if [[ "$archs" != *"x86_64"* || "$archs" != *"arm64"* ]]; then
+      echo "Expected universal binary at $binary (got: $archs)" >&2
+      exit 1
+    fi
+  done
 fi
 
-rm -rf "$STAGE_DIR" "$RW_DMG" "$DMG_PATH"
-mkdir -p "$STAGE_DIR/.background"
-cp -R "$APP_BUNDLE" "$STAGE_DIR/"
-ln -s /Applications "$STAGE_DIR/Applications"
-if [[ -f "$BG_PNG" ]]; then
-  cp "$BG_PNG" "$STAGE_DIR/.background/background.png"
-fi
+SIGN_IDENTITY="${SIGN_IDENTITY:--}" "$ROOT_DIR/scripts/sign-macos-app.sh" "$APP_BUNDLE"
 
-# Create read-write DMG so Finder can store background + icon layout metadata
-hdiutil create -volname "$VOL_NAME" -srcfolder "$STAGE_DIR" -ov -format UDRW "$RW_DMG"
+echo "4/5 Preparing DMG staging..."
+STAGING="$(mktemp -d)"
+trap 'rm -rf "$STAGING"' EXIT
+cp -R "$APP_BUNDLE" "$STAGING/DisplayControl.app"
+ln -s /Applications "$STAGING/Applications"
 
-echo "5/5 Applying custom Finder installer layout and compressing DMG..."
-MOUNT_DIR="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG" | awk -F'\t' '/\/Volumes\//{print $NF; exit}')"
-if [[ -n "$MOUNT_DIR" && -d "$MOUNT_DIR" ]]; then
-  osascript <<EOF || true
-tell application "Finder"
-  tell disk "$VOL_NAME"
-    open
-    set current view of container window to icon view
-    set toolbar visible of container window to false
-    set statusbar visible of container window to false
-    set bounds of container window to {260, 180, 920, 648}
-    set viewOptions to the icon view options of container window
-    set arrangement of viewOptions to not arranged
-    set icon size of viewOptions to 112
-    set text size of viewOptions to 12
-    set background picture of viewOptions to file ".background:background.png"
-    set position of item "Applications" of container window to {165, 222}
-    set position of item "DisplayControl.app" of container window to {495, 222}
-    close
-    open
-    update without registering applications
-    delay 1
-  end tell
-end tell
-EOF
-  sync
-  sleep 1
-  hdiutil detach "$MOUNT_DIR" -quiet || hdiutil detach "$MOUNT_DIR" -force -quiet || true
-fi
-
-hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_PATH" -ov
-rm -rf "$STAGE_DIR" "$RW_DMG"
+echo "5/5 Creating compressed DMG..."
+mkdir -p "$OUT_DIR"
+DMG_PATH="$OUT_DIR/DisplayControl-${VERSION}-${ARCH_LABEL}.dmg"
+rm -f "$DMG_PATH"
+hdiutil create \
+  -volname "DisplayControl" \
+  -srcfolder "$STAGING" \
+  -ov -format UDZO \
+  "$DMG_PATH"
+hdiutil verify "$DMG_PATH"
 
 echo "Done: $DMG_PATH"

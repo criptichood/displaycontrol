@@ -11,12 +11,12 @@ const VIEW_TITLES: Record<ViewId, string> = {
 };
 
 const VIEW_META: Record<ViewId, string> = {
-  displays: "Workspace and Arrangement // Matrix Mode v3.0",
-  profiles: "One-Click Presets // Policy Engine v3.0",
-  improve: "Scaling, Refresh and Tone // Panel Tuner v3.0",
-  safety: "Protection and Recovery // Watchdog v3.0",
-  activity: "Events and Diagnostics // Telemetry Engine v3.0",
-  settings: "Preferences and CLI // Core v3.0",
+  displays: "Workspace and Arrangement // Matrix Mode",
+  profiles: "One-Click Presets // Policy Engine",
+  improve: "Scaling, Refresh and Tone // Panel Tuner",
+  safety: "Protection and Recovery // Watchdog",
+  activity: "Events and Diagnostics // Telemetry Engine",
+  settings: "Preferences and CLI // Core",
 };
 
 interface TopBarProps {

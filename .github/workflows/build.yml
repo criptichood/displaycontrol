@@ -1,0 +1,159 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify version manifests
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            python3 scripts/check-version.py "${GITHUB_REF_NAME}"
+          else
+            python3 scripts/check-version.py
+          fi
+
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            apps/desktop/src-tauri
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Run full verification gate
+        run: make test
+
+  build-macos:
+    needs: [verify, test]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            apps/desktop/src-tauri
+          key: macos-universal
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Build universal macOS DMG
+        shell: bash
+        env:
+          CI: "true"
+          OUT_DIR: ${{ github.workspace }}/dist-artifacts
+          SIGN_IDENTITY: "-"
+        run: bash scripts/package-macos.sh universal-apple-darwin
+
+      - name: Verify universal DMG and app bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh dist-artifacts
+          DMG="$(find dist-artifacts -maxdepth 1 -name '*.dmg' -print -quit)"
+          test -n "$DMG"
+          hdiutil verify "$DMG"
+
+          MOUNT="$(mktemp -d)"
+          cleanup() {
+            hdiutil detach "$MOUNT" -quiet 2>/dev/null || true
+            rmdir "$MOUNT" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+          hdiutil attach "$DMG" -mountpoint "$MOUNT" -nobrowse -readonly
+
+          APP="$MOUNT/DisplayControl.app"
+          test -d "$APP"
+          for binary in "$APP/Contents/MacOS/displaycontrol-app" "$APP/Contents/MacOS/displayctl"; do
+            test -x "$binary"
+            archs="$(lipo -archs "$binary")"
+            echo "$binary: $archs"
+            [[ "$archs" == *x86_64* && "$archs" == *arm64* ]]
+          done
+          codesign --verify --deep --strict "$APP"
+
+          VERSION="$(python3 -c 'import json; print(json.load(open("apps/desktop/package.json"))["version"])')"
+          APP_VERSION="$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist")"
+          test "$APP_VERSION" = "$VERSION"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: dist-artifacts/*
+          if-no-files-found: error
+
+  release:
+    needs: build-macos
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: downloaded
+
+      - name: Flatten artifacts and generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          while IFS= read -r -d '' file; do
+            base="$(basename "$file")"
+            if [[ -e "release-assets/$base" ]]; then
+              echo "ERROR: duplicate release filename $base" >&2
+              exit 1
+            fi
+            cp -v "$file" "release-assets/$base"
+          done < <(find downloaded -type f -print0)
+          test -n "$(ls -A release-assets)"
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

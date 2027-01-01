@@ -61,9 +61,9 @@ If the external display stays dark after wake while the built-in display is soft
 
 ## References
 
-- [Moniturn PR #10](https://github.com/zolferfigueiredo/moniturn/pull/10) — implemented and verified a hidden `CGVirtualDisplay` mirror anchor on an Intel MacBookPro12,1 running macOS 15.8.4.
-- [zy0816/ScreenOff](https://github.com/zy0816/ScreenOff) — documented `CGSGetDisplayList`, cached display IDs, `unkn`/`virt` placeholders, and enumeration-based verification.
-- [sean-from-japan/KeepLidOpen](https://github.com/sean-from-japan/KeepLidOpen) — documented cached-ID enable and stale long-lived process behavior.
-- [RonaldPark89/InternalDisplayOff](https://github.com/RonaldPark89/InternalDisplayOff) — documented built-in restore retries and pending re-disable across unplug/replug.
-- [aquitaine/OpenDisplay](https://github.com/aquitaine/OpenDisplay) — documented raw display-ID probing and stranded-display recovery.
-- [BetterDisplay Guide](https://betterdisplay.pro/guide/tutorials/external-monitors-with-open-macbook) — documented Intel soft-disconnection limitations.
+- [Moniturn PR #10](https://github.com/zolferfigueiredo/moniturn/pull/10): implemented and verified a hidden `CGVirtualDisplay` mirror anchor on an Intel MacBookPro12,1 running macOS 15.8.4.
+- [zy0816/ScreenOff](https://github.com/zy0816/ScreenOff): documented `CGSGetDisplayList`, cached display IDs, `unkn`/`virt` placeholders, and enumeration-based verification.
+- [sean-from-japan/KeepLidOpen](https://github.com/sean-from-japan/KeepLidOpen): documented cached-ID enable and stale long-lived process behavior.
+- [RonaldPark89/InternalDisplayOff](https://github.com/RonaldPark89/InternalDisplayOff): documented built-in restore retries and pending re-disable across unplug/replug.
+- [aquitaine/OpenDisplay](https://github.com/aquitaine/OpenDisplay): documented raw display-ID probing and stranded-display recovery.
+- [BetterDisplay Guide](https://betterdisplay.pro/guide/tutorials/external-monitors-with-open-macbook): documented Intel soft-disconnection limitations.

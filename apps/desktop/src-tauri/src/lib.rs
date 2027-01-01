@@ -149,7 +149,7 @@ impl AppRuntime {
         let _ = event_log.append(&EventEntry::now(
             EventCategory::System,
             "App",
-            "DisplayControl Pro v3.0 runtime initialized",
+            format!("DisplayControl v{} runtime initialized", env!("CARGO_PKG_VERSION")),
             "OK",
         ));
         Self {
@@ -835,7 +835,7 @@ pub fn run() {
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("DisplayControl Pro v3.0")
+                .tooltip(format!("DisplayControl v{}", env!("CARGO_PKG_VERSION")))
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
                         if let Some(win) = app.get_webview_window("main") {

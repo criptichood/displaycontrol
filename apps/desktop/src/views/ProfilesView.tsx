@@ -86,7 +86,7 @@ export function ProfilesView({
                 <span className="mono">CGDisplayRegisterReconfigurationCallback</span> watcher.
               </p>
             </div>
-            <span className="pill cyan">Policy Engine v3.0</span>
+            <span className="pill cyan">Policy Engine</span>
           </div>
           <div className="rules-grid">
             <label className="rule-card card">

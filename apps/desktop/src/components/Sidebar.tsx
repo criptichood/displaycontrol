@@ -1,4 +1,5 @@
 import type { ViewId } from "../lib/types";
+import { APP_VERSION } from "../lib/version";
 import { DisplayIcon } from "./Icons";
 
 interface SidebarProps {
@@ -41,7 +42,7 @@ export function Sidebar({
           </svg>
         </div>
         <div className="brand-name">DISPLAYCONTROL</div>
-        <div className="brand-badge">PRO v3.0 · COREGRAPHICS</div>
+        <div className="brand-badge">v{APP_VERSION} · COREGRAPHICS</div>
       </div>
 
       <nav className="nav-list">

@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { APP_VERSION } from "./version";
 import type {
   DiagnosticReport,
   DisplayProfile,
@@ -203,7 +204,7 @@ export async function listenHotkeyResult(
 export async function getEvents(): Promise<EventEntry[]> {
   if (!isTauriRuntime()) {
     return [
-      { timestamp_secs: Math.floor(Date.now() / 1000) - 90, category: "system", source: "CoreGraphics", message: "DisplayControl Pro v3.0 ready", status: "OK" },
+      { timestamp_secs: Math.floor(Date.now() / 1000) - 90, category: "system", source: "CoreGraphics", message: `DisplayControl v${APP_VERSION} ready`, status: "OK" },
     ];
   }
   return invoke<EventEntry[]>("get_events");

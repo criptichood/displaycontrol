@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { getDiagnosticReports } from "../lib/api";
 import { formatHotkey, formatTimestamp } from "../lib/format";
+import { APP_VERSION } from "../lib/version";
 import type { DiagnosticReport, EventEntry, Settings } from "../lib/types";
 
 export function SafetyView({
@@ -329,6 +330,7 @@ export function SettingsView({
           <div>$ displayctl on all</div>
           <div>$ displayctl status</div>
         </div>
+        <p className="cli-footer">DisplayControl v{APP_VERSION} · displayctl v{APP_VERSION}</p>
       </div>
     </div>
   );

@@ -8,7 +8,7 @@ DisplayControl has a native, real display backend only on **macOS**. Linux and W
 
 | Area | macOS | Linux / Windows |
 | --- | --- | --- |
-| Real display control | Yes (`crates/display/src/macos.rs`) | **No** — `default_backend()` returns `SyntheticDisplayBackend` (two fake displays) |
+| Real display control | Yes (`crates/display/src/macos.rs`) | **No**: `default_backend()` returns `SyntheticDisplayBackend` (two fake displays) |
 | Desktop UI | Full | Runs as a demo against the synthetic backend; no real display changes |
 | CLI (`displayctl`) | Real | Operates on the synthetic backend; each invocation starts with the same two mock displays |
 | Watcher / emergency rescue / hidden anchor | Yes | Not compiled (`macos.rs` is `#[cfg(target_os = "macos")]`) |
