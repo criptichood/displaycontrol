@@ -489,6 +489,11 @@ fn configure_single_display_change(
 
 fn force_disable_display_id(id: CGDirectDisplayID) -> bool {
     let topo = fresh_topology();
+    if let Some(target) = topo.displays.iter().find(|d| d.cg_id == id) {
+        if !target.is_active {
+            return true;
+        }
+    }
     if let Err(err) = prepare_builtin_disable(&topo, id) {
         append_safety_event("ERROR", format!("Could not prepare built-in disable: {err}"));
         return false;
@@ -600,35 +605,119 @@ pub fn release_virtual_anchor() {
     }
 }
 
+const BRIGHTNESS_SAVE_FILE: &str = "builtin_brightness.save";
+const FALLBACK_BUILTIN_BRIGHTNESS: f32 = 0.8;
+const MIN_RESTORABLE_BRIGHTNESS: f32 = 0.02;
+
+fn brightness_save_path() -> std::path::PathBuf {
+    default_data_dir().join(BRIGHTNESS_SAVE_FILE)
+}
+
+fn persist_saved_brightness(id: u32, level: f32) {
+    let path = brightness_save_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("save.tmp");
+    let payload = format!("{id} {level:.4}\n");
+    if std::fs::write(&tmp, payload).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+fn load_persisted_brightness() -> Option<(u32, f32)> {
+    let text = std::fs::read_to_string(brightness_save_path()).ok()?;
+    let mut parts = text.split_whitespace();
+    let id = parts.next()?.parse::<u32>().ok()?;
+    let level = parts.next()?.parse::<f32>().ok()?;
+    if level.is_finite() && level >= MIN_RESTORABLE_BRIGHTNESS && level <= 1.0 {
+        Some((id, level))
+    } else {
+        None
+    }
+}
+
+fn clear_persisted_brightness() {
+    let _ = std::fs::remove_file(brightness_save_path());
+}
+
+fn pending_saved_brightness() -> Option<(u32, f32)> {
+    let mut guard = SAVED_BUILTIN_BRIGHTNESS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = load_persisted_brightness();
+    }
+    *guard
+}
+
+pub fn has_pending_builtin_brightness() -> bool {
+    pending_saved_brightness().is_some()
+}
+
 fn save_and_dim_builtin(builtin_id: u32) {
     let Some(api) = display_services() else {
         return;
     };
-    if unsafe { (api.can_change_brightness)(builtin_id) } {
-        {
-            let mut guard = SAVED_BUILTIN_BRIGHTNESS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if guard.is_none() {
-                let mut level = 0.0f32;
-                if unsafe { (api.get_brightness)(builtin_id, &mut level) } == 0 {
-                    *guard = Some((builtin_id, level));
+    if !unsafe { (api.can_change_brightness)(builtin_id) } {
+        return;
+    }
+
+    let mut current = 0.0f32;
+    let have_current = unsafe { (api.get_brightness)(builtin_id, &mut current) } == 0
+        && current.is_finite()
+        && current >= MIN_RESTORABLE_BRIGHTNESS;
+
+    let level = {
+        let mut guard = SAVED_BUILTIN_BRIGHTNESS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let previous = guard
+            .map(|(_, level)| level)
+            .or_else(|| load_persisted_brightness().map(|(_, level)| level));
+        // Never overwrite a usable saved level with an already-dimmed 0.0
+        // reading; that would make the black-screen state permanent.
+        let candidate = if have_current {
+            current
+        } else {
+            previous.unwrap_or(FALLBACK_BUILTIN_BRIGHTNESS)
+        }
+        .clamp(MIN_RESTORABLE_BRIGHTNESS, 1.0);
+        *guard = Some((builtin_id, candidate));
+        candidate
+    };
+    persist_saved_brightness(builtin_id, level);
+    let _ = unsafe { (api.set_brightness)(builtin_id, 0.0) };
+}
+
+/// Restores the built-in panel brightness saved before a software disable.
+/// Keeps the saved value on failure so a later retry (or next launch after a
+/// crash) can still bring the panel back.
+fn restore_saved_builtin_brightness() {
+    let Some((id, level)) = pending_saved_brightness() else {
+        return;
+    };
+    let Some(api) = display_services() else {
+        return;
+    };
+
+    for _ in 0..8 {
+        if unsafe { (api.can_change_brightness)(id) } {
+            let set_rc = unsafe { (api.set_brightness)(id, level) };
+            if set_rc == 0 {
+                let mut actual = -1.0f32;
+                let get_rc = unsafe { (api.get_brightness)(id, &mut actual) };
+                if get_rc != 0 || (actual.is_finite() && (actual - level).abs() <= 0.08) {
+                    let mut guard = SAVED_BUILTIN_BRIGHTNESS
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    *guard = None;
+                    clear_persisted_brightness();
+                    return;
                 }
             }
         }
-        let _ = unsafe { (api.set_brightness)(builtin_id, 0.0) };
-    }
-}
-
-fn restore_saved_builtin_brightness() {
-    let saved = SAVED_BUILTIN_BRIGHTNESS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take();
-    if let (Some((id, level)), Some(api)) = (saved, display_services()) {
-        if unsafe { (api.can_change_brightness)(id) } {
-            let _ = unsafe { (api.set_brightness)(id, level) };
-        }
+        std::thread::sleep(Duration::from_millis(40));
     }
 }
 
@@ -1022,13 +1111,14 @@ fn ensure_virtual_anchor(master: &DisplayInfo) -> Result<(), String> {
 }
 
 fn prepare_builtin_disable(topo: &DisplayTopology, builtin_id: u32) -> Result<(), DisplayError> {
-    let is_builtin = topo
+    let target = topo
         .displays
         .iter()
-        .any(|d| d.cg_id == builtin_id && d.is_builtin);
-    if !is_builtin {
+        .find(|d| d.cg_id == builtin_id && d.is_builtin);
+    let Some(target) = target else {
         return Ok(());
-    }
+    };
+    let already_inactive = !target.is_active;
     remember_builtin_display_id(builtin_id);
     if cfg!(target_arch = "x86_64") {
         let master = topo.displays.iter().find(|d| {
@@ -1054,7 +1144,9 @@ fn prepare_builtin_disable(topo: &DisplayTopology, builtin_id: u32) -> Result<()
             }
         }
     }
-    save_and_dim_builtin(builtin_id);
+    if !already_inactive {
+        save_and_dim_builtin(builtin_id);
+    }
     Ok(())
 }
 
@@ -1652,6 +1744,22 @@ mod config_lock {
     }
 }
 
+static LAST_USER_DISPLAY_ACTION: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn note_user_display_action() {
+    *LAST_USER_DISPLAY_ACTION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+fn user_action_recently(now: Instant, window: Duration) -> bool {
+    LAST_USER_DISPLAY_ACTION
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .map(|at| now.saturating_duration_since(at) < window)
+        .unwrap_or(false)
+}
+
 static SELF_RECONFIGURING: AtomicUsize = AtomicUsize::new(0);
 
 /// Panic-safe RAII guard that marks an in-flight self-initiated configuration.
@@ -1775,6 +1883,12 @@ fn process_topology_event(
     if resumed_from_system_sleep && state.wake_until.is_none() {
         state.begin_wake(wake_settle, now);
     }
+    let user_action_recent = user_action_recently(now, Duration::from_secs(10));
+    if user_action_recent {
+        // A profile/hotkey/UI change deliberately toggled displays; do not
+        // mistake that for a physical external mount and auto-disable built-in.
+        state.pending_clamshell_edge = false;
+    }
 
     // Always read display state in a fresh short-lived process; a long-lived
     // process can have a stale WindowServer display list after a toggle/replug.
@@ -1790,6 +1904,17 @@ fn process_topology_event(
         .placeholder_since
         .map(|t| now.duration_since(t))
         .unwrap_or_default();
+
+    // If a previous run crashed or an enable raced the brightness service,
+    // finish restoring the built-in panel while it is active.
+    if topo
+        .displays
+        .iter()
+        .any(|d| d.is_builtin && d.is_active && !d.is_asleep)
+        && has_pending_builtin_brightness()
+    {
+        restore_saved_builtin_brightness();
+    }
 
     // A display that was active and is now merely asleep means the system/display
     // is sleeping. Never treat that as an unplug or touch WindowServer mid-sleep.
@@ -1930,8 +2055,11 @@ fn process_topology_event(
     if !has_placeholder {
         let current_ext = topo.active_external_count();
         if state.last_ext_count == 0 && current_ext > 0 {
-            // Genuine 0 -> >=1 external mount edge.
-            state.pending_clamshell_edge = true;
+            // Genuine 0 -> >=1 external mount edge (unless caused by a recent
+            // deliberate display/profile change).
+            if !user_action_recent {
+                state.pending_clamshell_edge = true;
+            }
         } else if current_ext == 0 {
             state.pending_clamshell_edge = false;
         }
@@ -2625,8 +2753,11 @@ impl DisplayBackend for MacosDisplayBackend {
             self.run_config_transaction_locked(&[(cg_id, enabled)], &[], option)
         })();
 
-        if result.is_ok() && enabled && is_builtin {
-            finish_builtin_enable();
+        if result.is_ok() {
+            note_user_display_action();
+            if enabled && is_builtin {
+                finish_builtin_enable();
+            }
         } else if result.is_err() && !enabled && is_builtin {
             cleanup_failed_builtin_disable();
         }
@@ -2748,8 +2879,11 @@ impl DisplayBackend for MacosDisplayBackend {
             self.run_config_transaction_locked(&effective_changes, &origins, scope)
         })();
 
-        if result.is_ok() && enabling_builtin {
-            finish_builtin_enable();
+        if result.is_ok() {
+            note_user_display_action();
+            if enabling_builtin {
+                finish_builtin_enable();
+            }
         } else if result.is_err() && disabling_builtin.is_some() {
             cleanup_failed_builtin_disable();
         }
@@ -2813,6 +2947,7 @@ impl DisplayBackend for MacosDisplayBackend {
             if let Some(err) = first_error {
                 return Err(err);
             }
+            note_user_display_action();
             unsafe { CGDisplayRestoreColorSyncSettings() };
             tone_overrides()
                 .lock()
@@ -2943,4 +3078,217 @@ mod tests {
         assert!(origins.contains(&(2, 0, 0)));
         assert!(!origins.iter().any(|(id, _, _)| *id == 1));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Global hotkeys (Carbon RegisterEventHotKey)
+//
+// Registered on the application event target so they fire even when the app is
+// hidden in the menu bar or another application is frontmost.
+// ---------------------------------------------------------------------------
+
+type EventTargetRef = *mut c_void;
+type EventRef = *mut c_void;
+type EventHandlerRef = *mut c_void;
+type EventHandlerCallRef = *mut c_void;
+type EventHotKeyRef = *mut c_void;
+type EventHandlerProc = Option<
+    unsafe extern "C" fn(EventHandlerCallRef, EventRef, *mut c_void) -> i32,
+>;
+
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+struct EventTypeSpec {
+    event_class: u32,
+    event_kind: u32,
+}
+
+#[repr(C, packed(2))]
+#[derive(Clone, Copy)]
+struct EventHotKeyID {
+    signature: u32,
+    id: u32,
+}
+
+const K_EVENT_CLASS_KEYBOARD: u32 = 1801812322; // 'keyb'
+const K_EVENT_HOT_KEY_PRESSED: u32 = 5;
+const K_EVENT_HOT_KEY_RELEASED: u32 = 6;
+const K_EVENT_PARAM_DIRECT_OBJECT: u32 = 757935405; // '----'
+const TYPE_EVENT_HOT_KEY_ID: u32 = 1751869796; // 'hkid'
+const HOTKEY_SIGNATURE: u32 = 0x4443_484B; // 'DCHK'
+const HOTKEY_ID_CYCLE_PROFILE: u32 = 1;
+const HOTKEY_ID_RESTORE_ALL: u32 = 2;
+
+#[link(name = "Carbon", kind = "framework")]
+extern "C" {
+    fn GetApplicationEventTarget() -> EventTargetRef;
+    fn InstallEventHandler(
+        target: EventTargetRef,
+        handler: EventHandlerProc,
+        num_types: usize,
+        types: *const EventTypeSpec,
+        user_data: *mut c_void,
+        out_ref: *mut EventHandlerRef,
+    ) -> i32;
+    fn RegisterEventHotKey(
+        key_code: u32,
+        modifiers: u32,
+        hotkey_id: EventHotKeyID,
+        target: EventTargetRef,
+        options: u32,
+        out_ref: *mut EventHotKeyRef,
+    ) -> i32;
+    fn UnregisterEventHotKey(hotkey_ref: EventHotKeyRef) -> i32;
+    fn GetEventParameter(
+        event: EventRef,
+        name: u32,
+        desired_type: u32,
+        actual_type: *mut u32,
+        buffer_size: usize,
+        actual_size: *mut usize,
+        data: *mut c_void,
+    ) -> i32;
+    fn GetEventKind(event: EventRef) -> u32;
+}
+
+struct HotkeyRegistry {
+    callback: Option<Arc<dyn Fn(crate::GlobalHotkeyAction) + Send + Sync>>,
+    handler_ref: Option<usize>,
+    hotkey_refs: Vec<usize>,
+}
+
+static HOTKEY_REGISTRY: Mutex<HotkeyRegistry> = Mutex::new(HotkeyRegistry {
+    callback: None,
+    handler_ref: None,
+    hotkey_refs: Vec::new(),
+});
+
+fn hotkey_action_for_id(id: u32) -> Option<crate::GlobalHotkeyAction> {
+    match id {
+        HOTKEY_ID_CYCLE_PROFILE => Some(crate::GlobalHotkeyAction::CycleProfile),
+        HOTKEY_ID_RESTORE_ALL => Some(crate::GlobalHotkeyAction::RestoreAll),
+        _ => None,
+    }
+}
+
+unsafe extern "C" fn global_hotkey_callback(
+    _call: EventHandlerCallRef,
+    event: EventRef,
+    _user_data: *mut c_void,
+) -> i32 {
+    if GetEventKind(event) != K_EVENT_HOT_KEY_PRESSED {
+        return 0;
+    }
+    let mut hotkey_id: EventHotKeyID = std::mem::zeroed();
+    let rc = GetEventParameter(
+        event,
+        K_EVENT_PARAM_DIRECT_OBJECT,
+        TYPE_EVENT_HOT_KEY_ID,
+        ptr::null_mut(),
+        std::mem::size_of::<EventHotKeyID>(),
+        ptr::null_mut(),
+        &mut hotkey_id as *mut EventHotKeyID as *mut c_void,
+    );
+    if rc != 0 {
+        return 0;
+    }
+    let event_id = {
+        let copy = hotkey_id;
+        copy.id
+    };
+    if let Some(action) = hotkey_action_for_id(event_id) {
+        let callback = HOTKEY_REGISTRY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .callback
+            .clone();
+        if let Some(callback) = callback {
+            callback(action);
+        }
+    }
+    0
+}
+
+pub fn sync_global_hotkeys(
+    entries: &[(crate::GlobalHotkeyAction, String)],
+    callback: Arc<dyn Fn(crate::GlobalHotkeyAction) + Send + Sync>,
+) -> Result<(), String> {
+    // Parse everything first so a bad accelerator leaves current hotkeys untouched.
+    let mut parsed = Vec::new();
+    for (action, accelerator) in entries {
+        if accelerator.trim().is_empty() {
+            continue;
+        }
+        let parsed_hotkey = crate::hotkey::parse_hotkey(accelerator)?;
+        let id = match action {
+            crate::GlobalHotkeyAction::CycleProfile => HOTKEY_ID_CYCLE_PROFILE,
+            crate::GlobalHotkeyAction::RestoreAll => HOTKEY_ID_RESTORE_ALL,
+        };
+        parsed.push((id, parsed_hotkey, accelerator.clone()));
+    }
+
+    let mut registry = HOTKEY_REGISTRY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    unsafe {
+        if registry.handler_ref.is_none() {
+            let types = [
+                EventTypeSpec {
+                    event_class: K_EVENT_CLASS_KEYBOARD,
+                    event_kind: K_EVENT_HOT_KEY_PRESSED,
+                },
+                EventTypeSpec {
+                    event_class: K_EVENT_CLASS_KEYBOARD,
+                    event_kind: K_EVENT_HOT_KEY_RELEASED,
+                },
+            ];
+            let mut handler: EventHandlerRef = ptr::null_mut();
+            let rc = InstallEventHandler(
+                GetApplicationEventTarget(),
+                Some(global_hotkey_callback),
+                types.len(),
+                types.as_ptr(),
+                ptr::null_mut(),
+                &mut handler,
+            );
+            if rc != 0 {
+                return Err(format!("InstallEventHandler failed (OSStatus {rc})"));
+            }
+            registry.handler_ref = Some(handler as usize);
+        }
+
+        for raw in registry.hotkey_refs.drain(..) {
+            let _ = UnregisterEventHotKey(raw as EventHotKeyRef);
+        }
+        registry.callback = Some(callback);
+
+        let mut new_refs = Vec::new();
+        for (id, parsed_hotkey, accelerator) in &parsed {
+            let hotkey_id = EventHotKeyID {
+                signature: HOTKEY_SIGNATURE,
+                id: *id,
+            };
+            let mut hotkey_ref: EventHotKeyRef = ptr::null_mut();
+            let rc = RegisterEventHotKey(
+                parsed_hotkey.key_code,
+                parsed_hotkey.modifiers,
+                hotkey_id,
+                GetApplicationEventTarget(),
+                0,
+                &mut hotkey_ref,
+            );
+            if rc != 0 {
+                for raw in new_refs {
+                    let _ = UnregisterEventHotKey(raw as EventHotKeyRef);
+                }
+                registry.callback = None;
+                return Err(format!(
+                    "Could not register global hotkey '{accelerator}' (OSStatus {rc})"
+                ));
+            }
+            new_refs.push(hotkey_ref as usize);
+        }
+        registry.hotkey_refs = new_refs;
+    }
+    Ok(())
 }

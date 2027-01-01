@@ -20,6 +20,7 @@ DisplayControl keeps the lid open, disconnects the built-in display cleanly, and
 - **Profiles and automation** including *Desk Single*, *Dual Studio*, *Portable Built-in*, *Mirror Presentation*, and optional **Open-Lid Clamshell Mode**.
 - **Brightness and tone panel** with per-display software-brightness support detection (unsupported external monitors are disabled).
 - **Menu bar tray and companion CLI** (`displayctl`).
+- **Global shortcuts** — `⌥P` (configurable) cycles profiles from anywhere while DisplayControl is running; `⌘⌥⇧R` restores all displays. Useful for switching back to the built-in display after waking into a dark external-only session. Configure both under Settings → Global Shortcuts.
 - **Persistent settings and activity log** (`settings.json`, `state.json`, `events.jsonl`) with atomic writes.
 - **In-app diagnostics**: clear the activity log and inspect recent DisplayControl / WindowServer crash reports.
 

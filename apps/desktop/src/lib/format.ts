@@ -21,3 +21,38 @@ export function computeMonitorFilter(
   const c = (contrast / 100).toFixed(2);
   return `brightness(${bright}) sepia(${sepia}) contrast(${c}) drop-shadow(0 0 18px rgba(0,224,255,0.22))`;
 }
+
+export function formatHotkey(accelerator: string): string {
+  const trimmed = accelerator.trim();
+  if (!trimmed) return "Disabled";
+  const parts = trimmed.split("+").map((part) => part.trim());
+  const key = parts[parts.length - 1] ?? "";
+  const mods = parts.slice(0, -1);
+  let prefix = "";
+  for (const mod of mods) {
+    switch (mod.toLowerCase()) {
+      case "cmd":
+      case "command":
+      case "super":
+      case "commandorcontrol":
+      case "cmdorctrl":
+        prefix += "⌘";
+        break;
+      case "opt":
+      case "option":
+      case "alt":
+        prefix += "⌥";
+        break;
+      case "shift":
+        prefix += "⇧";
+        break;
+      case "ctrl":
+      case "control":
+        prefix += "⌃";
+        break;
+      default:
+        prefix += mod;
+    }
+  }
+  return `${prefix}${key.length === 1 ? key.toUpperCase() : key}`;
+}

@@ -1,8 +1,11 @@
 use displaycontrol_core::{
-    default_data_dir, default_profiles, read_json_or_default, write_json_atomic, AppState,
-    DisplayProfile, DisplayTopology, EventCategory, EventEntry, EventLog, Settings,
+    default_data_dir, default_profiles, next_applicable_profile, read_json_or_default,
+    write_json_atomic, AppState, DisplayProfile, DisplayTopology, EventCategory, EventEntry,
+    EventLog, Settings,
 };
-use displaycontrol_display::{default_backend, ConfigScope, DisplayBackend};
+use displaycontrol_display::{
+    default_backend, validate_hotkey, ConfigScope, DisplayBackend, GlobalHotkeyAction,
+};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -117,6 +120,7 @@ struct AppRuntime {
     state_path: PathBuf,
     settings: Arc<Mutex<Settings>>,
     app_state: Mutex<AppState>,
+    profile_transition: Mutex<()>,
     event_log: EventLog,
     #[cfg(target_os = "macos")]
     watcher: Mutex<Option<displaycontrol_display::macos::DisplayWatcherHandle>>,
@@ -154,6 +158,7 @@ impl AppRuntime {
             state_path,
             settings: Arc::new(Mutex::new(settings)),
             app_state: Mutex::new(app_state),
+            profile_transition: Mutex::new(()),
             event_log,
             #[cfg(target_os = "macos")]
             watcher: Mutex::new(None),
@@ -235,6 +240,183 @@ impl AppRuntime {
 
     fn persist_topology_state(&self, topo: &DisplayTopology, active_profile_id: Option<String>) {
         let _ = self.merge_and_persist_topology(topo, active_profile_id);
+    }
+
+    fn apply_profile_internal(
+        &self,
+        profile_id: &str,
+        source: &str,
+    ) -> Result<(DisplayTopology, DisplayProfile), String> {
+        let _transition = self
+            .profile_transition
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.apply_profile_unlocked(profile_id, source)
+    }
+
+    fn apply_profile_unlocked(
+        &self,
+        profile_id: &str,
+        source: &str,
+    ) -> Result<(DisplayTopology, DisplayProfile), String> {
+        let profile = default_profiles()
+            .into_iter()
+            .find(|p| p.id == profile_id)
+            .ok_or_else(|| format!("profile not found: {profile_id}"))?;
+        let current = read_topology(self)?;
+        let builtin_id = current.builtin().map(|d| d.cg_id);
+        let ext_id = current.external().map(|d| d.cg_id);
+
+        if profile.external_active && ext_id.is_none() {
+            return Err("External display is not connected for this profile.".to_string());
+        }
+
+        // Diff the desired final state and commit everything in ONE transaction,
+        // skipping no-op toggles so we never churn WindowServer unnecessarily.
+        let builtin = current.builtin().cloned();
+        let external = current.external().cloned();
+        let mut changes: Vec<(u32, bool)> = Vec::new();
+        if let Some(disp) = &builtin {
+            if disp.is_active != profile.builtin_active {
+                changes.push((disp.cg_id, profile.builtin_active));
+            }
+        }
+        if let Some(disp) = &external {
+            if disp.is_active != profile.external_active {
+                changes.push((disp.cg_id, profile.external_active));
+            }
+        }
+
+        let desired_primary = if profile.external_active && profile.prefer_external_primary {
+            ext_id
+        } else if profile.builtin_active {
+            builtin_id
+        } else if profile.external_active {
+            ext_id
+        } else {
+            None
+        };
+        let current_primary = current
+            .displays
+            .iter()
+            .find(|d| d.is_primary && d.is_active)
+            .map(|d| d.cg_id);
+        let primary_is_still_active_after = desired_primary
+            .map(|pid| {
+                let will_be_active = current
+                    .displays
+                    .iter()
+                    .find(|d| d.cg_id == pid)
+                    .map(|d| {
+                        changes
+                            .iter()
+                            .find(|(id, _)| *id == pid)
+                            .map(|(_, enabled)| *enabled)
+                            .unwrap_or(d.is_active)
+                    })
+                    .unwrap_or(false);
+                current_primary == Some(pid) && will_be_active
+            })
+            .unwrap_or(false);
+        let primary_change = if desired_primary.is_some() && !primary_is_still_active_after {
+            desired_primary
+        } else {
+            None
+        };
+
+        if !changes.is_empty() || primary_change.is_some() {
+            self.backend
+                .apply_display_changes(&changes, primary_change)
+                .map_err(|e| e.to_string())?;
+        }
+
+        let _ = self.event_log.append(&EventEntry::now(
+            EventCategory::Profile,
+            source,
+            format!("Applied profile {}", profile.name),
+            "APPLIED",
+        ));
+        let topo = read_topology(self)?;
+        self.persist_topology_state(&topo, Some(profile.id.clone()));
+        Ok((topo, profile))
+    }
+
+    fn cycle_profile_internal(
+        &self,
+        source: &str,
+    ) -> Result<(DisplayTopology, DisplayProfile), String> {
+        let _transition = self
+            .profile_transition
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let profiles = default_profiles();
+        let current = read_topology(self)?;
+        let active_profile_id = self
+            .app_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_profile_id
+            .clone();
+        let builtin_active = current.builtin().map(|d| d.is_active).unwrap_or(false);
+        let external_active = current
+            .displays
+            .iter()
+            .any(|d| !d.is_builtin && d.is_connected && d.is_active);
+        let has_external = current
+            .displays
+            .iter()
+            .any(|d| !d.is_builtin && d.is_connected);
+        let no_active_displays = current.active_count() == 0;
+
+        let next = next_applicable_profile(
+            &profiles,
+            active_profile_id.as_deref(),
+            builtin_active,
+            external_active,
+            has_external,
+            no_active_displays,
+        )
+        .ok_or_else(|| "No applicable profile for the current display topology.".to_string())?;
+
+        // If the chosen profile cannot be applied (for example a stale external
+        // display state), try the remaining applicable profiles before failing.
+        let mut last_error = String::new();
+        let start_idx = profiles
+            .iter()
+            .position(|p| p.id == next.id)
+            .unwrap_or(0);
+        for offset in 0..profiles.len() {
+            let candidate = &profiles[(start_idx + offset) % profiles.len()];
+            if candidate.external_active && !has_external {
+                continue;
+            }
+            match self.apply_profile_unlocked(&candidate.id, source) {
+                Ok(result) => return Ok(result),
+                Err(err) => last_error = err,
+            }
+        }
+        Err(if last_error.is_empty() {
+            "No applicable profile could be applied.".to_string()
+        } else {
+            last_error
+        })
+    }
+
+    fn restore_all_internal(&self, source: &str) -> Result<DisplayTopology, String> {
+        let _transition = self
+            .profile_transition
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.backend.restore_all().map_err(|e| e.to_string())?;
+        let _ = self.event_log.append(&EventEntry::now(
+            EventCategory::Safety,
+            source,
+            "Restored all connected displays and reset gamma overrides",
+            "RESTORED",
+        ));
+        let topo = read_topology(self)?;
+        self.persist_topology_state(&topo, None);
+        Ok(topo)
     }
 
     fn restore_if_configured(&self) {
@@ -349,87 +531,24 @@ async fn apply_profile(
     state: State<'_, AppRuntime>,
     profile_id: String,
 ) -> Result<DisplayTopology, String> {
-    let profile = default_profiles()
-        .into_iter()
-        .find(|p| p.id == profile_id)
-        .ok_or_else(|| format!("profile not found: {profile_id}"))?;
-    let current = read_topology(&state)?;
-    let builtin_id = current.builtin().map(|d| d.cg_id);
-    let ext_id = current.external().map(|d| d.cg_id);
+    state
+        .apply_profile_internal(&profile_id, "GUI")
+        .map(|(topo, _)| topo)
+}
 
-    if profile.external_active && ext_id.is_none() {
-        return Err("External display is not connected for this profile.".to_string());
-    }
+#[tauri::command]
+async fn cycle_profile(state: State<'_, AppRuntime>) -> Result<DisplayTopology, String> {
+    state.cycle_profile_internal("GUI").map(|(topo, _)| topo)
+}
 
-    // Diff the desired final state and commit everything in ONE transaction,
-    // skipping no-op toggles so we never churn WindowServer unnecessarily.
-    let builtin = current.builtin().cloned();
-    let external = current.external().cloned();
-    let mut changes: Vec<(u32, bool)> = Vec::new();
-    if let Some(disp) = &builtin {
-        if disp.is_active != profile.builtin_active {
-            changes.push((disp.cg_id, profile.builtin_active));
-        }
-    }
-    if let Some(disp) = &external {
-        if disp.is_active != profile.external_active {
-            changes.push((disp.cg_id, profile.external_active));
-        }
-    }
-
-    let desired_primary = if profile.external_active && profile.prefer_external_primary {
-        ext_id
-    } else if profile.builtin_active {
-        builtin_id
-    } else if profile.external_active {
-        ext_id
-    } else {
-        None
-    };
-    let current_primary = current
-        .displays
-        .iter()
-        .find(|d| d.is_primary && d.is_active)
-        .map(|d| d.cg_id);
-    let primary_is_still_active_after = desired_primary
-        .map(|pid| {
-            let will_be_active = current
-                .displays
-                .iter()
-                .find(|d| d.cg_id == pid)
-                .map(|d| {
-                    changes
-                        .iter()
-                        .find(|(id, _)| *id == pid)
-                        .map(|(_, enabled)| *enabled)
-                        .unwrap_or(d.is_active)
-                })
-                .unwrap_or(false);
-            current_primary == Some(pid) && will_be_active
-        })
-        .unwrap_or(false);
-    let primary_change = if desired_primary.is_some() && !primary_is_still_active_after {
-        desired_primary
-    } else {
-        None
-    };
-
-    if !changes.is_empty() || primary_change.is_some() {
-        state
-            .backend
-            .apply_display_changes(&changes, primary_change)
-            .map_err(|e| e.to_string())?;
-    }
-
-    let _ = state.event_log.append(&EventEntry::now(
-        EventCategory::Profile,
-        "GUI",
-        format!("Applied profile {}", profile.name),
-        "APPLIED",
-    ));
-    let topo = read_topology(&state)?;
-    state.persist_topology_state(&topo, Some(profile.id));
-    Ok(topo)
+#[tauri::command]
+async fn get_active_profile_id(state: State<'_, AppRuntime>) -> Result<Option<String>, String> {
+    Ok(state
+        .app_state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .active_profile_id
+        .clone())
 }
 
 #[tauri::command]
@@ -437,17 +556,8 @@ async fn restore_all_displays(
     state: State<'_, AppRuntime>,
     source: Option<String>,
 ) -> Result<DisplayTopology, String> {
-    state.backend.restore_all().map_err(|e| e.to_string())?;
     let src = source.unwrap_or_else(|| "GUI".to_string());
-    let _ = state.event_log.append(&EventEntry::now(
-        EventCategory::Safety,
-        src,
-        "Restored all connected displays and reset gamma overrides",
-        "RESTORED",
-    ));
-    let topo = read_topology(&state)?;
-    state.persist_topology_state(&topo, None);
-    Ok(topo)
+    state.restore_all_internal(&src)
 }
 
 #[tauri::command]
@@ -460,15 +570,41 @@ async fn get_settings(state: State<'_, AppRuntime>) -> Result<Settings, String> 
 }
 
 #[tauri::command]
-async fn save_settings(state: State<'_, AppRuntime>, next: Settings) -> Result<Settings, String> {
+async fn save_settings(
+    app: tauri::AppHandle,
+    state: State<'_, AppRuntime>,
+    next: Settings,
+) -> Result<Settings, String> {
+    validate_hotkey(&next.profile_hotkey)?;
+    validate_hotkey(&next.restore_hotkey)?;
+    if !next.profile_hotkey.trim().is_empty()
+        && !next.restore_hotkey.trim().is_empty()
+        && displaycontrol_display::parse_hotkey(&next.profile_hotkey)
+            .ok()
+            .zip(displaycontrol_display::parse_hotkey(&next.restore_hotkey).ok())
+            .map(|(a, b)| a == b)
+            .unwrap_or(false)
+    {
+        return Err("Profile cycle and Restore All shortcuts must be different.".to_string());
+    }
+
+    let previous = state
+        .settings
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     #[cfg(target_os = "macos")]
     {
-        let launch_changed = {
-            let current = state.settings.lock().unwrap_or_else(|e| e.into_inner());
-            current.launch_at_login != next.launch_at_login
-        };
-        if launch_changed {
+        if previous.launch_at_login != next.launch_at_login {
             launch_agent::apply(next.launch_at_login)?;
+        }
+        if previous.profile_hotkey != next.profile_hotkey
+            || previous.restore_hotkey != next.restore_hotkey
+        {
+            if let Err(err) = apply_hotkeys_on_main(&app, &next) {
+                let _ = apply_hotkeys_on_main(&app, &previous);
+                return Err(err);
+            }
         }
     }
     write_json_atomic(&state.settings_path, &next).map_err(|e| e.to_string())?;
@@ -584,6 +720,72 @@ async fn get_diagnostic_reports() -> Result<Vec<DiagnosticReport>, String> {
     Ok(reports)
 }
 
+#[cfg(target_os = "macos")]
+fn hotkey_entries(settings: &Settings) -> Vec<(GlobalHotkeyAction, String)> {
+    vec![
+        (GlobalHotkeyAction::CycleProfile, settings.profile_hotkey.clone()),
+        (GlobalHotkeyAction::RestoreAll, settings.restore_hotkey.clone()),
+    ]
+}
+
+#[cfg(target_os = "macos")]
+fn build_hotkey_callback(
+    app: &tauri::AppHandle,
+) -> Arc<dyn Fn(GlobalHotkeyAction) + Send + Sync> {
+    let app = app.clone();
+    Arc::new(move |action| {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            execute_runtime_action(app, action, "Hotkey");
+        });
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn apply_hotkeys_on_main(app: &tauri::AppHandle, settings: &Settings) -> Result<(), String> {
+    let entries = hotkey_entries(settings);
+    let callback = build_hotkey_callback(app);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(displaycontrol_display::sync_global_hotkeys(&entries, callback));
+    })
+    .map_err(|e| e.to_string())?;
+    rx.recv().map_err(|e| e.to_string())?
+}
+
+fn execute_runtime_action(
+    app: tauri::AppHandle,
+    action: GlobalHotkeyAction,
+    source: &'static str,
+) {
+    let Some(state) = app.try_state::<AppRuntime>() else {
+        return;
+    };
+    let result: Result<(DisplayTopology, String), String> = match action {
+        GlobalHotkeyAction::CycleProfile => state
+            .cycle_profile_internal(source)
+            .map(|(topo, profile)| (topo, format!("Profile switched to {}", profile.name))),
+        GlobalHotkeyAction::RestoreAll => state
+            .restore_all_internal(source)
+            .map(|topo| (topo, "Restored all connected displays.".to_string())),
+    };
+    match result {
+        Ok((topo, note)) => {
+            let _ = app.emit("display-topology-changed", &topo);
+            let _ = app.emit("display-hotkey-result", &note);
+        }
+        Err(err) => {
+            let _ = state.event_log.append(&EventEntry::now(
+                EventCategory::System,
+                source,
+                format!("Shortcut action failed: {err}"),
+                "ERROR",
+            ));
+            let _ = app.emit("display-hotkey-result", format!("Shortcut failed: {err}"));
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     #[cfg(target_os = "macos")]
@@ -620,11 +822,16 @@ pub fn run() {
         .setup(|app| {
             let show_item =
                 MenuItem::with_id(app, "show", "Open DisplayControl", true, None::<&str>)?;
+            let next_profile_item =
+                MenuItem::with_id(app, "next_profile", "Switch Profile", true, None::<&str>)?;
             let restore_item =
                 MenuItem::with_id(app, "restore_all", "Restore All Displays", true, None::<&str>)?;
             let quit_item =
                 MenuItem::with_id(app, "quit", "Quit DisplayControl", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_item, &restore_item, &quit_item])?;
+            let menu = Menu::with_items(
+                app,
+                &[&show_item, &next_profile_item, &restore_item, &quit_item],
+            )?;
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
@@ -637,20 +844,17 @@ pub fn run() {
                             let _ = win.set_focus();
                         }
                     }
+                    "next_profile" => {
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            execute_runtime_action(app, GlobalHotkeyAction::CycleProfile, "Tray");
+                        });
+                    }
                     "restore_all" => {
-                        if let Some(state) = app.try_state::<AppRuntime>() {
-                            if state.backend.restore_all().is_ok() {
-                                if let Ok(topo) = read_topology(&state) {
-                                    state.persist_topology_state(&topo, None);
-                                }
-                                let _ = state.event_log.append(&EventEntry::now(
-                                    EventCategory::Safety,
-                                    "Tray",
-                                    "Restored all connected displays",
-                                    "RESTORED",
-                                ));
-                            }
-                        }
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            execute_runtime_action(app, GlobalHotkeyAction::RestoreAll, "Tray");
+                        });
                     }
                     "quit" => {
                         // Restore and watcher shutdown happen once in RunEvent::Exit.
@@ -746,6 +950,47 @@ pub fn run() {
                 }
             }
 
+            #[cfg(target_os = "macos")]
+            {
+                let app_handle = app.handle().clone();
+                let settings_snapshot = app
+                    .try_state::<AppRuntime>()
+                    .map(|s| {
+                        s.settings
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone()
+                    })
+                    .unwrap_or_default();
+                let entries = hotkey_entries(&settings_snapshot);
+                let callback = build_hotkey_callback(&app_handle);
+                let result = displaycontrol_display::sync_global_hotkeys(&entries, callback);
+                if let Some(state) = app.try_state::<AppRuntime>() {
+                    match result {
+                        Ok(()) => {
+                            let _ = state.event_log.append(&EventEntry::now(
+                                EventCategory::System,
+                                "Hotkey",
+                                format!(
+                                    "Global shortcuts armed: {} = profile cycle, {} = restore all",
+                                    settings_snapshot.profile_hotkey, settings_snapshot.restore_hotkey
+                                ),
+                                "ARMED",
+                            ));
+                        }
+                        Err(err) => {
+                            eprintln!("Failed to register global hotkeys: {err}");
+                            let _ = state.event_log.append(&EventEntry::now(
+                                EventCategory::System,
+                                "Hotkey",
+                                format!("Global hotkeys failed to register: {err}"),
+                                "ERROR",
+                            ));
+                        }
+                    }
+                }
+            }
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -755,6 +1000,8 @@ pub fn run() {
             set_display_tone,
             set_primary_display,
             apply_profile,
+            cycle_profile,
+            get_active_profile_id,
             restore_all_displays,
             get_settings,
             save_settings,

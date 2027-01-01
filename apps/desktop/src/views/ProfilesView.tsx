@@ -1,26 +1,37 @@
 import { ProfileSchematic } from "../components/Icons";
+import { formatHotkey } from "../lib/format";
 import type { DisplayProfile, Settings } from "../lib/types";
 
 interface ProfilesViewProps {
   profiles: DisplayProfile[];
   settings: Settings | null;
+  activeProfileId: string | null;
   onApplyProfile: (profileId: string, name: string) => void;
+  onCycleProfile: () => void;
   onUpdateSettings: (patch: Partial<Settings>) => void;
 }
 
 export function ProfilesView({
   profiles,
   settings,
+  activeProfileId,
   onApplyProfile,
+  onCycleProfile,
   onUpdateSettings,
 }: ProfilesViewProps) {
+  const cycleShortcut = formatHotkey(settings?.profile_hotkey ?? "");
   return (
     <>
       <div className="view-toolbar">
         <div>
           <h2 className="card-title-caps">Switching Profiles</h2>
-          <p className="card-sub">Switch multi-display layouts and power states in one click.</p>
+          <p className="card-sub">
+            Cycle layouts with {cycleShortcut} — works globally while DisplayControl is running.
+          </p>
         </div>
+        <button className="btn btn-cyber-primary" onClick={onCycleProfile}>
+          Next Profile <kbd>{cycleShortcut}</kbd>
+        </button>
       </div>
 
       <div className="profiles-grid">
@@ -34,7 +45,10 @@ export function ProfilesView({
                   ? "amber"
                   : "violet";
           return (
-            <div key={p.id} className={`card profile-card tone-${tone}`}>
+            <div
+              key={p.id}
+              className={`card profile-card tone-${tone} ${activeProfileId === p.id ? "active" : ""}`}
+            >
               <div className="profile-top">
                 <h3 className="card-title">{p.name}</h3>
                 <span className="pill cyan">{p.trigger.replace("_", " ").toUpperCase()}</span>

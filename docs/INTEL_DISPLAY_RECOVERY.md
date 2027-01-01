@@ -45,9 +45,13 @@ If the external display is unplugged:
 3. The watcher reads fresh state through `displayctl __snapshot` and detects that no real display remains active.
 4. It runs `displayctl __rescue --builtin-id <id>` in a fresh process to re-enable the built-in display using its remembered raw display ID.
 5. The rescue verifies success through display enumeration (not return codes) and falls back to `CGRestorePermanentDisplayConfiguration()`.
-6. Once the built-in display is confirmed active, DisplayControl restores its saved brightness and releases the hidden anchor.
+6. Once the built-in display is confirmed active, DisplayControl restores its saved brightness (with retries and a persisted fallback file so a crash/wake race can never leave the panel active but at zero brightness) and releases the hidden anchor.
 
 The anchor is also released on a normal re-enable and on app exit. Anchor creation/release and rescue outcomes are recorded in the Activity Log under sources `Anchor` and `Watcher`.
+
+## Waking from sleep / black-screen recovery
+
+If the external display stays dark after wake while the built-in display is software-disabled, press the profile-cycle shortcut (`Option+P` by default, configurable in Settings). Because the app keeps running in the background, the shortcut cycles to a profile that re-enables the built-in display (and can re-enable the external display on the next press). The same recovery path is available from the tray menu (**Switch Profile**) and the Profiles view.
 
 ## Developer guidance for Intel Macs
 

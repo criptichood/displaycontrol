@@ -4,7 +4,10 @@ use thiserror::Error;
 
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod hotkey;
 pub mod synthetic;
+
+pub use hotkey::{parse_hotkey, validate_hotkey, ParsedHotkey};
 
 pub use synthetic::SyntheticDisplayBackend;
 
@@ -245,6 +248,31 @@ fn spawn_snapshot_helper() -> Option<FreshSnapshot> {
         return None;
     }
     serde_json::from_slice::<FreshSnapshot>(&output.stdout).ok()
+}
+
+
+/// Actions triggered by application-wide macOS hotkeys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlobalHotkeyAction {
+    CycleProfile,
+    RestoreAll,
+}
+
+/// Registers the provided hotkeys with the OS and replaces any previously
+/// registered set. Must be called on the main thread on macOS.
+pub fn sync_global_hotkeys(
+    entries: &[(GlobalHotkeyAction, String)],
+    callback: std::sync::Arc<dyn Fn(GlobalHotkeyAction) + Send + Sync>,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos::sync_global_hotkeys(entries, callback)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (entries, callback);
+        Err("global hotkeys are only supported on macOS".to_string())
+    }
 }
 
 /// Returns the native macOS CoreGraphics backend on macOS, or the synthetic backend elsewhere.

@@ -1,5 +1,5 @@
 import { DisplayIcon } from "../components/Icons";
-import { formatMillions } from "../lib/format";
+import { formatHotkey, formatMillions } from "../lib/format";
 import type { ArrangeMode, DisplayInfo, DisplayTopology } from "../lib/types";
 
 interface DisplaysViewProps {
@@ -8,6 +8,7 @@ interface DisplaysViewProps {
   selectedId: number | null;
   pendingDisableId: number | null;
   confirmEnabled: boolean;
+  profileHotkey: string;
   onArrangeMode: (mode: ArrangeMode) => void;
   onSelect: (cgId: number) => void;
   onToggle: (d: DisplayInfo, next: boolean, source?: string) => void;
@@ -22,6 +23,7 @@ export function DisplaysView({
   selectedId,
   pendingDisableId,
   confirmEnabled,
+  profileHotkey,
   onArrangeMode,
   onSelect,
   onToggle,
@@ -168,7 +170,8 @@ export function DisplaysView({
               Built-in display is OFF. <strong>Automatic fallback is armed</strong>: if{" "}
               {external.name} disconnects, DisplayControl restores the built-in display immediately.
               On Intel Macs a hidden virtual display keeps WindowServer alive during the
-              transition.
+              transition. If the screen stays dark after wake, press{" "}
+              <kbd>{formatHotkey(profileHotkey)}</kbd> to cycle profiles and restore a display.
             </p>
           </div>
         )}

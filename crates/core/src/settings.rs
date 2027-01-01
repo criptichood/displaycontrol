@@ -13,7 +13,18 @@ pub struct Settings {
     pub restore_on_quit: bool,
     pub debounce_ms: u64,
     pub wake_settle_ms: u64,
+    #[serde(default = "default_restore_hotkey")]
     pub restore_hotkey: String,
+    #[serde(default = "default_profile_hotkey")]
+    pub profile_hotkey: String,
+}
+
+pub fn default_profile_hotkey() -> String {
+    "Option+P".to_string()
+}
+
+pub fn default_restore_hotkey() -> String {
+    "Cmd+Option+Shift+R".to_string()
 }
 
 impl Default for Settings {
@@ -26,7 +37,8 @@ impl Default for Settings {
             restore_on_quit: true,
             debounce_ms: 350,
             wake_settle_ms: 1500,
-            restore_hotkey: "Cmd+Option+Shift+R".to_string(),
+            restore_hotkey: default_restore_hotkey(),
+            profile_hotkey: default_profile_hotkey(),
         }
     }
 }
@@ -116,6 +128,13 @@ mod tests {
         write_json_atomic(&path, &s).unwrap();
         let loaded: Settings = read_json_or_default(&path);
         assert_eq!(loaded, s);
+
+        // Older settings.json files without profile_hotkey migrate with the default.
+        let migrated: Settings = serde_json::from_str(
+            r#"{"open_lid_clamshell":false,"confirm_enabled":true,"launch_at_login":true,"hide_to_tray_on_close":true,"restore_on_quit":true,"debounce_ms":350,"wake_settle_ms":1500,"restore_hotkey":"Cmd+Option+Shift+R"}"#,
+        )
+        .unwrap();
+        assert_eq!(migrated.profile_hotkey, "Option+P");
 
         fs::write(&path, b"{not valid json").unwrap();
         let recovered: Settings = read_json_or_default(&path);

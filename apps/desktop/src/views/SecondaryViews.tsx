@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { getDiagnosticReports } from "../lib/api";
-import { formatTimestamp } from "../lib/format";
+import { formatHotkey, formatTimestamp } from "../lib/format";
 import type { DiagnosticReport, EventEntry, Settings } from "../lib/types";
 
 export function SafetyView({
@@ -32,12 +32,20 @@ export function SafetyView({
             <span className="pill amber">Armed</span>
           </div>
           <div className="invariant-row">
+            <span className="status-dot cyan" />
+            <div>
+              <span className="row-title">Profile Cycle Shortcut</span>
+              <span className="row-desc">Global hotkey cycles profiles from any app, hidden window, or wake state.</span>
+            </div>
+            <kbd>{formatHotkey(settings.profile_hotkey)}</kbd>
+          </div>
+          <div className="invariant-row">
             <span className="status-dot neutral" />
             <div>
               <span className="row-title">Emergency Restore Shortcut</span>
               <span className="row-desc">Global hotkey re-enables all online displays.</span>
             </div>
-            <kbd>⌘⌥⇧R</kbd>
+            <kbd>{formatHotkey(settings.restore_hotkey)}</kbd>
           </div>
         </div>
       </div>
@@ -206,6 +214,44 @@ export function ActivityView({
   );
 }
 
+function HotkeyField({
+  title,
+  description,
+  value,
+  onSave,
+}: {
+  title: string;
+  description: string;
+  value: string;
+  onSave: (next: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const commit = () => {
+    const next = draft.trim();
+    if (next !== value) onSave(next);
+  };
+  return (
+    <div className="inline-setting">
+      <div>
+        <span className="row-title">{title}</span>
+        <span className="row-desc">{description}</span>
+      </div>
+      <input
+        className="text-input"
+        value={draft}
+        placeholder="Option+P"
+        spellCheck={false}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+        }}
+      />
+    </div>
+  );
+}
+
 export function SettingsView({
   settings,
   onUpdateSettings,
@@ -254,6 +300,23 @@ export function SettingsView({
               onChange={(e) => onUpdateSettings({ restore_on_quit: e.target.checked })}
             />
           </label>
+        </div>
+      </div>
+      <div className="card">
+        <h3 className="card-title">Global Shortcuts</h3>
+        <div className="control-stack">
+          <HotkeyField
+            title="Cycle Profiles"
+            description="Format: Option+P, Cmd+Option+P, Control+Shift+P. Leave blank to disable."
+            value={settings.profile_hotkey}
+            onSave={(profile_hotkey) => onUpdateSettings({ profile_hotkey })}
+          />
+          <HotkeyField
+            title="Restore All Displays"
+            description="Emergency global shortcut that re-enables every connected display."
+            value={settings.restore_hotkey}
+            onSave={(restore_hotkey) => onUpdateSettings({ restore_hotkey })}
+          />
         </div>
       </div>
       <div className="card">

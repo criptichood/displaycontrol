@@ -21,6 +21,7 @@ const FALLBACK_SETTINGS: Settings = {
   debounce_ms: 350,
   wake_settle_ms: 1500,
   restore_hotkey: "Cmd+Option+Shift+R",
+  profile_hotkey: "Option+P",
 };
 
 const FALLBACK_TOPOLOGY: DisplayTopology = {
@@ -166,6 +167,18 @@ export async function applyProfile(profileId: string): Promise<DisplayTopology> 
   return invoke<DisplayTopology>("apply_profile", { profileId });
 }
 
+export async function cycleProfile(): Promise<DisplayTopology> {
+  if (!isTauriRuntime()) {
+    throw new Error("Cycling profiles requires the native Tauri desktop runtime.");
+  }
+  return invoke<DisplayTopology>("cycle_profile");
+}
+
+export async function getActiveProfileId(): Promise<string | null> {
+  if (!isTauriRuntime()) return "dual-studio";
+  return invoke<string | null>("get_active_profile_id");
+}
+
 export async function listenTopologyChanged(
   handler: (topo: DisplayTopology) => void,
 ): Promise<UnlistenFn> {
@@ -178,6 +191,13 @@ export async function listenAutoRecovered(
 ): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
   return listen<string>("display-auto-recovered", (ev) => handler(ev.payload));
+}
+
+export async function listenHotkeyResult(
+  handler: (note: string) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<string>("display-hotkey-result", (ev) => handler(ev.payload));
 }
 
 export async function getEvents(): Promise<EventEntry[]> {

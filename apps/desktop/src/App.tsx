@@ -4,11 +4,14 @@ import { TopBar } from "./components/TopBar";
 import {
   applyProfile,
   clearEvents,
+  cycleProfile,
+  getActiveProfileId,
   getEvents,
   getProfiles,
   getSettings,
   getTopology,
   listenAutoRecovered,
+  listenHotkeyResult,
   listenTopologyChanged,
   restoreAllDisplays,
   saveSettings,
@@ -43,6 +46,7 @@ export default function App() {
   const [improveId, setImproveId] = useState<number | null>(null);
   const [trayOpen, setTrayOpen] = useState(false);
   const [profiles, setProfiles] = useState<DisplayProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [events, setEvents] = useState<EventEntry[]>([]);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -55,16 +59,18 @@ export default function App() {
 
   async function refreshAll() {
     try {
-      const [topo, profs, sets, evs] = await Promise.all([
+      const [topo, profs, sets, evs, activeProfile] = await Promise.all([
         getTopology(),
         getProfiles(),
         getSettings(),
         getEvents(),
+        getActiveProfileId(),
       ]);
       setTopology(topo);
       setProfiles(profs);
       setSettings(sets);
       setEvents(evs.slice().reverse());
+      setActiveProfileId(activeProfile);
       if (selectedId === null && topo.displays.length > 0) {
         const ext = topo.displays.find((d) => !d.is_builtin);
         setSelectedId((ext ?? topo.displays[0]).cg_id);
@@ -82,14 +88,18 @@ export default function App() {
     void refreshAll();
     let unTopo: (() => void) | undefined;
     let unRec: (() => void) | undefined;
+    let unHotkey: (() => void) | undefined;
     void listenTopologyChanged((topo) => {
       setTopology(topo);
       void getEvents().then((evs) => setEvents(evs.slice().reverse()));
+      void getActiveProfileId().then(setActiveProfileId).catch(() => {});
     }).then((fn) => (unTopo = fn));
     void listenAutoRecovered((note) => showToast(note)).then((fn) => (unRec = fn));
+    void listenHotkeyResult((note) => showToast(note)).then((fn) => (unHotkey = fn));
     return () => {
       unTopo?.();
       unRec?.();
+      unHotkey?.();
     };
   }, []);
 
@@ -150,8 +160,21 @@ export default function App() {
   async function handleApplyProfile(profileId: string, name: string) {
     try {
       setTopology(await applyProfile(profileId));
+      setActiveProfileId(profileId);
       setEvents((await getEvents()).slice().reverse());
       showToast(`Applied profile: ${name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleCycleProfile() {
+    try {
+      const topo = await cycleProfile();
+      setTopology(topo);
+      setEvents((await getEvents()).slice().reverse());
+      void getActiveProfileId().then(setActiveProfileId).catch(() => {});
+      showToast("Switched to the next profile.");
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
     }
@@ -236,6 +259,7 @@ export default function App() {
                 selectedId={selectedId}
                 pendingDisableId={pendingDisable?.display.cg_id ?? null}
                 confirmEnabled={settings?.confirm_enabled ?? true}
+                profileHotkey={settings?.profile_hotkey ?? "Option+P"}
                 onArrangeMode={setArrangeMode}
                 onSelect={setSelectedId}
                 onToggle={(d, next, src) => void handleToggle(d, next, src)}
@@ -248,7 +272,9 @@ export default function App() {
               <ProfilesView
                 profiles={profiles}
                 settings={settings}
+                activeProfileId={activeProfileId}
                 onApplyProfile={(id, name) => void handleApplyProfile(id, name)}
+                onCycleProfile={() => void handleCycleProfile()}
                 onUpdateSettings={(p) => void handleUpdateSettings(p)}
               />
             )}

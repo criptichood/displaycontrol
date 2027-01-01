@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { computeGammaPath, computeMonitorFilter, formatMillions } from "./format.ts";
+import { computeGammaPath, computeMonitorFilter, formatHotkey, formatMillions } from "./format.ts";
 
 test("formatMillions formats pixel loads with two decimals", () => {
   assert.equal(formatMillions(8_260_000), "8.26M px");
@@ -17,4 +17,10 @@ test("computeMonitorFilter encodes brightness, warmth, and contrast", () => {
   assert.ok(filter.includes("brightness(1.10)"));
   assert.ok(filter.includes("sepia(0.00)"));
   assert.ok(filter.includes("contrast(1.00)"));
+});
+
+test("formatHotkey renders macOS glyphs", () => {
+  assert.equal(formatHotkey("Option+P"), "⌥P");
+  assert.equal(formatHotkey("Cmd+Option+Shift+R"), "⌘⌥⇧R");
+  assert.equal(formatHotkey(""), "Disabled");
 });

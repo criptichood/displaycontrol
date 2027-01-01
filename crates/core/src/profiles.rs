@@ -70,3 +70,115 @@ pub fn default_profiles() -> Vec<DisplayProfile> {
         },
     ]
 }
+
+/// Returns the profile whose power state matches the live display topology.
+pub fn infer_profile_id(
+    profiles: &[DisplayProfile],
+    builtin_active: bool,
+    external_active: bool,
+) -> Option<String> {
+    profiles
+        .iter()
+        .find(|p| p.builtin_active == builtin_active && p.external_active == external_active)
+        .map(|p| p.id.clone())
+}
+
+/// Picks the next applicable profile for hotkey/one-click cycling.
+///
+/// Profiles that require an external display are skipped when none is connected.
+/// When no display is active (for example after a failed wake), profiles that
+/// restore the built-in display are preferred so a visible screen comes back first.
+pub fn next_applicable_profile(
+    profiles: &[DisplayProfile],
+    active_profile_id: Option<&str>,
+    builtin_active: bool,
+    external_active: bool,
+    has_external: bool,
+    no_active_displays: bool,
+) -> Option<DisplayProfile> {
+    let is_applicable = |profile: &DisplayProfile| !profile.external_active || has_external;
+
+    if no_active_displays {
+        return profiles
+            .iter()
+            .find(|p| p.builtin_active && is_applicable(p))
+            .or_else(|| profiles.iter().find(|p| is_applicable(p)))
+            .cloned();
+    }
+
+    let start = active_profile_id
+        .and_then(|id| profiles.iter().position(|p| p.id == id))
+        .or_else(|| {
+            profiles.iter().position(|p| {
+                p.builtin_active == builtin_active && p.external_active == external_active
+            })
+        })?;
+
+    for step in 1..=profiles.len() {
+        let candidate = &profiles[(start + step) % profiles.len()];
+        if is_applicable(candidate) {
+            return Some(candidate.clone());
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cycles_to_next_applicable_profile() {
+        let profiles = default_profiles();
+        let next = next_applicable_profile(
+            &profiles,
+            Some("desk-single"),
+            false,
+            true,
+            true,
+            false,
+        )
+        .unwrap();
+        assert_eq!(next.id, "dual-studio");
+    }
+
+    #[test]
+    fn skips_profiles_that_need_a_missing_external_display() {
+        let profiles = default_profiles();
+        let next = next_applicable_profile(
+            &profiles,
+            Some("portable"),
+            true,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(next.id, "portable");
+    }
+
+    #[test]
+    fn prefers_builtin_restoring_profile_when_no_display_is_active() {
+        let profiles = default_profiles();
+        let next = next_applicable_profile(
+            &profiles,
+            Some("desk-single"),
+            false,
+            false,
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!(next.id, "dual-studio");
+        let next = next_applicable_profile(
+            &profiles,
+            Some("desk-single"),
+            false,
+            false,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(next.id, "portable");
+    }
+}

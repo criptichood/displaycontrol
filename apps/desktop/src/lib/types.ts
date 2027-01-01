@@ -66,6 +66,7 @@ export interface Settings {
   debounce_ms: number;
   wake_settle_ms: number;
   restore_hotkey: string;
+  profile_hotkey: string;
 }
 
 export interface EventEntry {
